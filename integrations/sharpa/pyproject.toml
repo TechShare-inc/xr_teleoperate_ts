@@ -1,0 +1,47 @@
+[project]
+name = "dexim-sharpa"
+version = "0.1.1"
+description = "Sharpa hand interface and 25-point Manus retargeting for Dexim"
+readme = "README.md"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "numpy>=2.2,<3",
+    "PyYAML>=6,<7",
+    "dexim-core>=1.0,<2.0",
+    "dexim-cli-common>=1.0,<2.0",
+    "rich-click>=1.8,<2",
+]
+
+[project.scripts]
+dexim-sharpa = "dexim.sharpa.cli:standalone_app"
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9", "ruff>=0.11,<1", "build>=1.2,<2"]
+native = ["scipy==1.14.0", "casadi==3.7.0", "rich==14.0.0"]
+node = ["pin==3.9.0", "cmeel-urdfdom==4.0.1", "cmeel-tinyxml2==10.0.0"]
+
+[build-system]
+requires = ["uv_build>=0.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "dexim.sharpa"
+namespace = true
+
+[tool.uv.sources]
+dexim-core = { git = "https://github.com/TechShare-inc/ts-dexim-core.git", rev = "7411705dcf9b7c2433736deba5d2d05ae04bc753" }
+dexim-cli-common = { git = "https://github.com/TechShare-inc/ts-dexim-cli-common.git", rev = "62496fcd9b9ea0cfcada91ddb8233935336020dc" }
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "native: requires separately acquired Sharpa native assets and Python 3.10",
+    "hardware: requires operator and qualified Sharpa hardware",
+]

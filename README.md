@@ -222,10 +222,12 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 |      ⚙️ Parameter      |                        📜 Description                         |                     🔘 Available Options                      |     📌 Default     |
 | :-------------------: | :----------------------------------------------------------: | :----------------------------------------------------------: | :---------------: |
 |     `--frequency`     |            Set the FPS for recording and control             |                  Any reasonable float value                  |       30.0        |
-|    `--input-mode`     |       Choose XR input mode (how to control the robot)        |   `hand` (hand tracking)`controller` (controller tracking)   |      `hand`       |
+|    `--input-mode`     |       Choose the XR pose tracking source        |   `hand` (hand tracking), `controller` (controller tracking)   | `controller` for `sharpa_wave`, `hand` otherwise |
 |   `--display-mode`    |  Choose XR display mode (how to view the robot perspective)  | `immersive` (immersive)`ego` (pass-through + small first-person window)`pass-through` (pass-through only) |    `immersive`    |
 |        `--arm`        |      Select the robot arm type (see 0. 📖 Introduction)       | `G1_29` `G1_23` `H1_2` `H1` `H2` `R1_A5` `R1_A7` |      `G1_29`      |
-|        `--ee`         | Select the end-effector type of the arm (see 0. 📖 Introduction) | `dex1` `dex1_internal` `dex3` `inspire_ftp` `inspire_dfx` `brainco` |       None        |
+|        `--ee`         | Select the end-effector type of the arm (see 0. 📖 Introduction) | `dex1` `dex1_internal` `dex3` `inspire_ftp` `inspire_dfx` `brainco` `sharpa_wave` |       None        |
+| `--wave-python` | Override the Wave environment's Python executable | Path to Python 3.10 | `integrations/sharpa/.venv/bin/python` |
+| `--wave-config` | Dexim Sharpa site YAML | Required for `sharpa_wave` | None |
 |   `--img-server-ip`   | Set the image server IP address for receiving image streams and configuring WebRTC signaling |                        `IPv4` address                        | `192.168.123.164` |
 | `--network-interface` |    Set the network interface for CycloneDDS communication    |                    Network Interface Name                    |      `None`       |
 
@@ -461,6 +463,30 @@ Please refer to the [Repo README](https://github.com/unitreerobotics/brainco_han
 Please refer to the [Repo README](https://github.com/unitreerobotics/dex1_1_service) for setup instructions.
 
 For a G1-29 equipped with internally wired Dex1 grippers, use `--arm G1_29 --ee dex1_internal`. This mode controls the left and right grippers through motor indices 31 and 33 in the G1 low-level command, so there is no need to start the external Dex1 service. Whether the internally wired grippers can be controlled through `rt/arm_sdk` has not yet been verified; therefore, using `--motion` at the same time is currently unsupported.
+
+### Sharpa Wave with Manus
+
+The Dexim Sharpa source is bundled in this repository. Run setup once from the XR repository root to create its isolated Python 3.10 environment and install the integrated Manus USB binding. Prepare a site YAML for the qualified left Metagloves Pro and Wave pair. [Wave setup and site configuration](integrations/sharpa/README.md)
+
+```bash
+python3 integrations/sharpa/tools/setup_wave.py
+```
+
+From the XR environment, run the usual command in `teleop/` with the Wave option and path to the site YAML.
+
+```bash
+python teleop_hand_and_arm.py --arm G1_29 --ee sharpa_wave \
+  --wave-config /path/to/live-left.yaml
+```
+
+With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input. Press `r` after startup to enable tracking. The Wave node requires a fresh Manus frame after start. A Wave fault disarms the hand and ends the XR session. Press `q` or Ctrl-C to shut down Wave before arm homing. `--record` saves measured Wave positions and SDK-acknowledged targets on the configured side in canonical joint order.
+
+For a mock Wave, use `interface.mode: mock` and point `subscriber.address` at a publisher of compatible Dexim `HandState` messages. `--sim` accepts only a mock Wave configuration. The mock integration tests provide a synthetic publisher and run from the XR repository root.
+
+```bash
+python3 integrations/sharpa/tools/setup_wave.py --mock
+integrations/sharpa/.venv/bin/python -m pytest -q tests/test_wave_session.py
+```
 
 ## 3.5 🚀 Launch
 

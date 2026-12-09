@@ -1,0 +1,24 @@
+# Replace the placeholders and joint mapping with values for the qualified pair.
+sharpa:
+  side: left
+  glove_id: REPLACE_WITH_HEX_GLOVE_ID
+  retargeting:
+    root_joint_id: 0
+    joint_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    assets_dir: /opt/sharpa-manus-sdk/retargeting_alg_release_V4.0
+    neutral_alignment: left-neutral.json
+    result_timeout_s: 0.2
+interface:
+  mode: hardware
+  serial: REPLACE_WITH_WAVE_SERIAL
+  sdk_root: /opt/sharpa-wave-sdk
+  profile: left-profile.yaml
+control:
+  rate_hz: 120
+  start_countdown_sec: 0
+subscriber:
+  source_node_id: manus
+input_timeout_s: 0.2
+feedback_timeout_s: 0.3
+command_timeout_s: 3
+stop_timeout_s: 1

@@ -74,10 +74,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     # basic control parameters
     parser.add_argument('--frequency', type = float, default = 30.0, help = 'control and record \'s frequency')
-    parser.add_argument('--input-mode', type=str, choices=['hand', 'controller'], default='hand', help='Select XR device input tracking source')
+    parser.add_argument('--input-mode', choices=['hand', 'controller'], help='Select XR pose tracking (default: controller for sharpa_wave, hand otherwise)')
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
-    parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco'], help='Select end effector controller')
+    parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
+    parser.add_argument('--wave-config', help='Dexim Sharpa site configuration for --ee sharpa_wave')
+    parser.add_argument('--wave-python', help='Override the Python executable for the bundled Sharpa environment')
     # network parameters
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
@@ -95,11 +97,22 @@ if __name__ == '__main__':
     parser.add_argument('--task-steps', type = str, default = 'step1: do this; step2: do that;', help = 'task steps for recording at json file')
 
     args = parser.parse_args()
+    if args.input_mode is None:
+        args.input_mode = "controller" if args.ee == "sharpa_wave" else "hand"
     logger_mp.debug(f"args: {args}")
 
     if args.ee == "dex1_internal" and args.motion:
         parser.error("--ee dex1_internal does not currently support --motion.")
+    if args.ee == "sharpa_wave":
+        if not args.wave_config:
+            parser.error("--ee sharpa_wave requires --wave-config.")
+        if args.wave_python is None:
+            args.wave_python = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
+            if not os.path.isfile(args.wave_python):
+                parser.error("Set up Wave with python3 integrations/sharpa/tools/setup_wave.py from the repository root, or provide --wave-python.")
 
+    wave = None
+    exit_status = 0
     try:
         # setup dds communication domains id
         if args.sim:
@@ -186,7 +199,10 @@ if __name__ == '__main__':
             arm_ctrl = R1_A7_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
 
         # end-effector
-        if args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
+        if args.ee == "sharpa_wave":
+            from teleop.robot_control.wave_session import WaveSession
+            wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
+        elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
             from teleop.robot_control.robot_hand_unitree import Dex3_1_Controller
@@ -269,15 +285,23 @@ if __name__ == '__main__':
             logger_mp.info("🔵  Recording is DISABLED (run with --record to enable).")
         logger_mp.info("🔴  Press [q] to stop and exit the program.")
         logger_mp.info("⚠️  IMPORTANT: Please keep your distance and stay safe.")
-        READY = True                  # now ready to (1) enter START state
-        while not START and not STOP: # wait for start or stop signal.
+        READY = wave is None
+        while not STOP:
+            if wave is not None:
+                wave.check()
+                READY = wave.side is not None
+            if START and READY:
+                break
             time.sleep(0.033)
             if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
                 head_img = img_client.get_head_frame()
                 if head_img.bgr is not None:
                     tv_wrapper.render_to_xr(head_img.bgr)
 
-        logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
+        if wave is not None and START and not STOP:
+            wave.start()
+        if not STOP:
+            logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
 
         head_img = None
         left_wrist_img = None
@@ -285,6 +309,8 @@ if __name__ == '__main__':
 
         # main loop. robot start to follow VR user's motion
         while not STOP:
+            if wave is not None:
+                wave.check()
             start_time = time.time()
             # get image
             if camera_config['head_camera']['enable_zmq']:
@@ -373,7 +399,12 @@ if __name__ == '__main__':
             if args.record:
                 READY = recorder.is_ready() # now ready to (2) enter RECORD_RUNNING state
                 # dex hand or gripper
-                if args.ee == "dex3" and args.input_mode == "hand":
+                if wave is not None:
+                    wave_state, wave_action = wave.recording_positions() if RECORD_RUNNING else ([], [])
+                    left_ee_state, left_hand_action = (wave_state, wave_action) if wave.side == "left" else ([], [])
+                    right_ee_state, right_hand_action = (wave_state, wave_action) if wave.side == "right" else ([], [])
+                    current_body_state, current_body_action = [], []
+                elif args.ee == "dex3" and args.input_mode == "hand":
                     with dual_hand_data_lock:
                         left_ee_state = dual_hand_state_array[:7]
                         right_ee_state = dual_hand_state_array[-7:]
@@ -530,7 +561,15 @@ if __name__ == '__main__':
     except Exception:
         import traceback
         logger_mp.error(traceback.format_exc())
+        if args.ee == "sharpa_wave":
+            exit_status = 1
     finally:
+        if wave is not None:
+            try:
+                wave.close()
+            except Exception as exc:
+                logger_mp.error(f"Failed to shut down Wave: {exc}")
+                exit_status = 1
         try:
             arm_ctrl.ctrl_dual_arm_go_home()
         except Exception as e:
@@ -576,4 +615,4 @@ if __name__ == '__main__':
         except Exception as e:
             logger_mp.error(f"Failed to close recorder: {e}")
         logger_mp.info("✅ Finally, exiting program.")
-        exit(0)
+        exit(exit_status)
