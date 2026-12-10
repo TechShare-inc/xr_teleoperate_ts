@@ -1,0 +1,119 @@
+# Qualification records and MANUS neutral captures are kept with the site installation.
+serial: C9529833C950
+side: left
+firmware: 3.0.10
+qualified: true
+qualification_record: production-teleop-60s.json
+retargeting_qualification_record: production-teleop-60s.json
+qualification_scope: Operator-accepted full-hand local teleop on this left hand, firmware
+  and glove with saved neutral alignment; 120 Hz control ceiling and 180 degree/s
+  per-axis cap.
+joint_names:
+- left_thumb_CMC_FE
+- left_thumb_CMC_AA
+- left_thumb_MCP_FE
+- left_thumb_MCP_AA
+- left_thumb_IP
+- left_index_MCP_FE
+- left_index_MCP_AA
+- left_index_PIP
+- left_index_DIP
+- left_middle_MCP_FE
+- left_middle_MCP_AA
+- left_middle_PIP
+- left_middle_DIP
+- left_ring_MCP_FE
+- left_ring_MCP_AA
+- left_ring_PIP
+- left_ring_DIP
+- left_pinky_CMC
+- left_pinky_MCP_FE
+- left_pinky_MCP_AA
+- left_pinky_PIP
+- left_pinky_DIP
+lower:
+- -0.0872664600610733
+- -0.3141592741012573
+- -0.4363323152065277
+- -0.3141592741012573
+- 0.0
+- -0.1745329201221466
+- -0.3141592741012573
+- 0.0
+- 0.0
+- -0.1745329201221466
+- -0.3141592741012573
+- 0.0
+- 0.0
+- -0.1745329201221466
+- -0.3141592741012573
+- 0.0
+- 0.0
+- 0.0
+- -0.1745329201221466
+- -0.3141592741012573
+- 0.0
+- 0.0
+upper:
+- 1.832595705986023
+- 0.3141592741012573
+- 1.3089969158172607
+- 0.3141592741012573
+- 1.6580628156661987
+- 1.4660766124725342
+- 0.3141592741012573
+- 1.6580628156661987
+- 1.3089969158172607
+- 1.4660766124725342
+- 0.3141592741012573
+- 1.6580628156661987
+- 1.3089969158172607
+- 1.4660766124725342
+- 0.3141592741012573
+- 1.6580628156661987
+- 1.3089969158172607
+- 0.4363323152065277
+- 1.4660766124725342
+- 0.3141592741012573
+- 1.6580628156661987
+- 1.3089969158172607
+max_velocity:
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+- 3.141592653589793
+arm_sequence:
+- verify_source
+- verify_mode
+- seed
+- enable
+stop_sequence:
+- disable
+seed_wait_s: 0.02
+enable_ack_timeout_s: 0.8
+disable_ack_timeout_s: 0.8
+optimizer_asset_manifest:
+  include/hand_retargeting_optimizer.so: e31cbb8d9d45f2005b130f5761151d675d4f841743d23fb593dd7ad52c872c8b
+  include/hand_kinematic_casadi.so: a6b8d185f7127d322e6b58dbbe9c4c02e0478bb6cc6d92d7429dc3b042315ec8
+  include/VERSION.json: 980229ff645ddd482e729fde4b1a35c8e4d3f04c4ea62ff7154443ac58d15c73
+  urdf/left_sharpa_wave/left_sharpa_wave.urdf: 4cf9fcf07a4545b538995c6c17aaf1a5768e61541b11b1cc385026da3626bad8
+  VERSION.json: 980229ff645ddd482e729fde4b1a35c8e4d3f04c4ea62ff7154443ac58d15c73
+paired_glove_id: 75789D8D
