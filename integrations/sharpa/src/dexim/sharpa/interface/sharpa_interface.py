@@ -119,6 +119,7 @@ class SharpaInterface:
         feedback_timeout_s: float = 0.2,
         stop_timeout_s: float = 0.2,
         backend_factory: Callable | None = None,
+        sdk_session=None,
     ) -> None:
         for value in (command_timeout_s, feedback_timeout_s, stop_timeout_s):
             if type(value) not in (int, float) or not np.isfinite(value) or value <= 0:
@@ -129,6 +130,7 @@ class SharpaInterface:
         self.serial = serial
         self._profile = profile
         self._hardware = backend_factory is None
+        self._limit_target_offset = self._hardware and "max_target_offset" in (profile or {})
         self._feedback_limit_tolerance_rad = 0.0
         if backend_factory is None:
             if sdk_root is None or profile is None:
@@ -146,7 +148,11 @@ class SharpaInterface:
             self._feedback_limit_tolerance_rad = profile.get("feedback_limit_tolerance_rad", 0.0)
 
             def backend_factory():
-                return NativeBackend(sdk_root, profile, feedback_timeout_s)
+                if sdk_session is None:
+                    return NativeBackend(sdk_root, profile, feedback_timeout_s)
+                return NativeBackend(
+                    sdk_root, profile, feedback_timeout_s, sdk_session=sdk_session,
+                )
 
         self._factory = backend_factory
         self.command_timeout_s = command_timeout_s
@@ -450,14 +456,19 @@ class SharpaInterface:
                 if self._fault:
                     raise RuntimeError("fault prevents arm")
             self.stop_acknowledged = False
-            self._backend.arm()
+            sdk_seed = self._backend.arm()
+            armed_q = (
+                self.model.validate(self.model.from_sdk(sdk_seed))
+                if self._limit_target_offset
+                else seed.q.copy()
+            )
             with self._condition:
                 if req.value != self._generation or self._stop_pending:
                     raise CommandDiscarded("arm completion superseded by stop")
                 if req.cancelled or time.monotonic() >= req.deadline:
                     raise TimeoutError("arm completed after deadline")
                 self._generation = req.generation
-                self._accepted = seed.q.copy()
+                self._accepted = armed_q
                 self._limited_at = time.monotonic()
                 self._target_deadline = self._limited_at + self.command_timeout_s
                 self._armed = True
@@ -478,9 +489,13 @@ class SharpaInterface:
                 now = time.monotonic()
                 step = self.model.max_velocity * max(0, now - self._limited_at)
                 q = np.clip(req.value, self._accepted - step, self._accepted + step)
+                sdk_q = self.model.to_sdk(q)
+                if self._limit_target_offset:
+                    sdk_q = self._backend.limit_target(sdk_q)
+                    q = self.model.from_sdk(sdk_q)
                 self._timings["limit"] = time.perf_counter() - limit_started
             write_started = time.perf_counter()
-            self._backend.write(self.model.to_sdk(q))
+            self._backend.write(sdk_q)
             with self._condition:
                 self._timings["sdk_write"] = time.perf_counter() - write_started
                 if time.monotonic() >= req.deadline or req.cancelled:

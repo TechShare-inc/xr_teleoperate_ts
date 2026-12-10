@@ -229,7 +229,9 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 | `--wave-python` | Python executable in the Wave Conda environment | Required when XR runs the local Wave service | None |
 | `--wave-config` | Dexim Sharpa site YAML | Required when XR runs the local Wave service | None |
 | `--wave-endpoint` | Subscribe to telemetry from a separately operated Wave host | TCP endpoint with `--ee sharpa_wave --record` | None |
-| `--wave-node-id` | Match the node ID in the Wave host's YAML | Node ID | `sharpa` |
+| `--wave-node-id` | Match the left node ID in the Wave host's YAML | Node ID | `sharpa` |
+| `--wave-right-endpoint` | Subscribe to right Wave telemetry | TCP endpoint with `--ee sharpa_wave --record` | None |
+| `--wave-right-node-id` | Match the right node ID in the Wave host's YAML | Node ID | `sharpa-right` |
 | `--wave-max-sample-age` | Maximum age in seconds for a Wave sample recorded from the host | Positive number | `0.3` |
 |   `--img-server-ip`   | Set the image server IP address for receiving image streams and configuring WebRTC signaling |                        `IPv4` address                        | `192.168.123.164` |
 | `--network-interface` |    Set the network interface for CycloneDDS communication    |                    Network Interface Name                    |      `None`       |
@@ -501,6 +503,31 @@ python teleop_hand_and_arm.py --arm H2 --ee sharpa_wave --record \
 Press `r` to start XR wrist tracking, `s` to toggle episode recording, and `q` to exit Thor. Stop the Wave at the Host PC. In this mode Thor skips automatic arm homing because it has no Wave shutdown confirmation. Pass `--wave-node-id` if the site YAML changes the default node ID. If the publisher is reachable over a private network, Thor can use its address directly as the endpoint.
 
 Each recorded XR frame includes the latest fresh measured hand positions in `states.left_ee.qpos` and SDK-accepted targets in `actions.left_ee.qpos`. Both use the canonical 22-joint order and radians, with source Unix timestamps in `stamp`. Thor requires both streams to start recording. If either expires during recording, Thor saves the episode with an `incomplete_reason` in `data.json`. Press `s` to start a new episode after both streams recover.
+
+#### Two Wave hands on the Host PC
+
+Use separate qualified left and right site configurations. Give them distinct `node_id` and `data_endpoint` values and use the same Wave SDK installation. The commands below assume `sharpa` on port 5556 and `sharpa-right` on port 5557. The Host PC waits for both gloves and both Waves to reach readiness before starting. A fault on either side or Ctrl-C stops both hands.
+
+```bash
+dexim-sharpa teleop --config /home/operator/wave/live-left.yaml \
+  --config /home/operator/wave/live-right.yaml
+```
+
+For loopback publishers, forward both ports from Thor. Then run the XR recorder from `teleop/` on Thor.
+
+```bash
+ssh -NT -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:5556:127.0.0.1:5556 -L 127.0.0.1:5557:127.0.0.1:5557 \
+  operator@192.168.125.50
+```
+
+```bash
+python teleop_hand_and_arm.py --arm H2 --ee sharpa_wave --record \
+  --wave-endpoint tcp://127.0.0.1:5556 \
+  --wave-right-endpoint tcp://127.0.0.1:5557
+```
+
+Thor records the right hand in `states.right_ee` and `actions.right_ee`. Recording requires fresh samples from every configured hand. With two gloves, unchanged SDK poses do not refresh either hand's input deadline.
 
 #### Local Wave service
 

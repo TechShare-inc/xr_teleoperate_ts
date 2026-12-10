@@ -18,7 +18,7 @@ from dexim.sharpa.node.node import SharpaControlNode
 from dexim.sharpa.node.retargeter import MockSolver, NativeSolver, Retargeter
 
 
-def build_node(config, **node_options) -> SharpaControlNode:
+def build_node(config, *, sdk_session=None, **node_options) -> SharpaControlNode:
     """Build workers without connecting to a physical device."""
     profile = None
     interface = retargeter = subscriber = None
@@ -75,6 +75,7 @@ def build_node(config, **node_options) -> SharpaControlNode:
                 command_timeout_s=config.command_timeout_s,
                 feedback_timeout_s=config.feedback_timeout_s,
                 stop_timeout_s=config.stop_timeout_s,
+                sdk_session=sdk_session,
             )
         topic = TopicBuilder().observation.hand_state(
             config.subscriber.source_node_id, config.sharpa.side

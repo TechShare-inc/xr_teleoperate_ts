@@ -16,6 +16,8 @@ On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wa
 
 For Wave hands on separate subnets behind an H2-Plus, see the [H2-Plus routing and rollback instructions](H2-plus-wave-network.md).
 
+Pass `--config` twice to control one left and one right Wave from the same Host PC. The runtime shares a single MANUS connection and Wave SDK manager. Each hand keeps its own hardware profile, neutral capture, and telemetry endpoint. [Two-hand launch and Thor recording](../../README.md#two-wave-hands-on-the-host-pc)
+
 For live use, copy `examples/live-left.yaml` to your site directory and fill in your qualified left-hand pairing. The reference pairing used Wave SDK 5.1.0 and Manus V4 retargeting assets. Supply the native assets, a matching qualified hardware profile, and the saved neutral alignment. Relative paths in the YAML resolve from the file's directory. Replace the example joint IDs with those from the qualified Manus skeleton in their canonical order.
 
 For an existing Linux x86-64 deployment using the pinned MANUS 3.1.1 binding, run `python integrations/sharpa/tools/setup_wave.py` with Git LFS, a C++17 compiler, and access to the private TechShare Manus SDK repositories.

@@ -22,6 +22,9 @@ class ManusSdk32:
             raise RuntimeError(f"MANUS {operation} failed (SDK code {result})")
 
     def start(self, glove, on_frame, on_error, *, remote_ip=None):
+        self.start_streams({glove: on_frame}, on_error, remote_ip=remote_ip)
+
+    def start_streams(self, callbacks, on_error, *, remote_ip=None):
         if remote_ip is None:
             self._check(self.lib.CoreSdk_InitializeIntegrated(), "initialization")
         else:
@@ -47,7 +50,8 @@ class ManusSdk32:
                         self.lib.CoreSdk_GetRawSkeletonInfo(index, info),
                         "skeleton info",
                     )
-                    if info.gloveId != glove:
+                    glove = int(info.gloveId)
+                    if glove not in callbacks:
                         continue
                     if info.nodesCount != 25:
                         raise RuntimeError("live glove must report exactly 25 joints")
@@ -59,8 +63,9 @@ class ManusSdk32:
                         "skeleton data",
                     )
                     # This array owns its memory and stays valid after the callback.
-                    on_frame(stamp, arrival, nodes)
-                    break
+                    callbacks[glove](stamp, arrival, nodes)
+                    if len(callbacks) == 1:
+                        break
             except Exception as exc:
                 on_error(exc)
 
@@ -75,9 +80,7 @@ class ManusSdk32:
         count = self.ffi.new("uint32_t*")
         deadline = time.monotonic() + 4
         while True:
-            self._check(
-                self.lib.CoreSdk_LookForHosts(1, local), "host discovery"
-            )
+            self._check(self.lib.CoreSdk_LookForHosts(1, local), "host discovery")
             self._check(
                 self.lib.CoreSdk_GetNumberOfAvailableHostsFound(count), "host count"
             )
