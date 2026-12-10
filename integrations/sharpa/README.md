@@ -12,7 +12,9 @@ Extract the official MANUS 3.2 Linux SDK and pass its `Python` directory to setu
 python integrations/sharpa/tools/setup_wave.py --manus-sdk /path/to/MANUS-SDK/Python
 ```
 
-On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. [Thor launch and recording](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
+On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. Start and stop Wave control on Ubuntu with `dexim-sharpa teleop`. Thor subscribes to the host's telemetry for recording. [Host and Thor commands](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
+
+For Wave hands on separate subnets behind an H2-Plus, see the [H2-Plus routing and rollback instructions](H2-plus-wave-network.md).
 
 For live use, copy `examples/live-left.yaml` to your site directory and fill in your qualified left-hand pairing. The reference pairing used Wave SDK 5.1.0 and Manus V4 retargeting assets. Supply the native assets, a matching qualified hardware profile, and the saved neutral alignment. Relative paths in the YAML resolve from the file's directory. Replace the example joint IDs with those from the qualified Manus skeleton in their canonical order.
 

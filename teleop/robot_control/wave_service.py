@@ -15,10 +15,16 @@ from contextlib import ExitStack, suppress
 from multiprocessing.connection import Connection
 from pathlib import Path
 
-from wave_session import HEARTBEAT_TIMEOUT, PipeConnection, receive_message, send_message
+from wave_session import (
+    HEARTBEAT_TIMEOUT,
+    WaveSamples,
+    receive_message,
+    send_message,
+    wave_topics,
+)
 
 
-def run(connection, config, *, data_port=None):
+def run(connection, config):
     import yaml
     import zmq
     from dexim.core.messages import TopicBuilder, unpack_data_message
@@ -84,16 +90,12 @@ def run(connection, config, *, data_port=None):
 
         control, control_endpoint = local_socket(zmq.XPUB)
         status, status_endpoint = local_socket(zmq.PULL)
-        if data_port is None:
-            output, config.data_endpoint = local_socket(zmq.SUB)
-            config.bind_data = False
-        else:
-            output = context.socket(zmq.SUB)
-            resources.callback(output.close, linger=0)
-            config.data_endpoint = f"tcp://127.0.0.1:{data_port}"
-            config.bind_data = True
-            output.connect(config.data_endpoint)
-        output.setsockopt(zmq.SUBSCRIBE, b"")
+        output, config.data_endpoint = local_socket(zmq.SUB)
+        config.bind_data = False
+        topics = wave_topics(config.node_id)
+        lifetimes = {"state": config.feedback_timeout_s, "action": config.input_timeout_s}
+        for name in topics:
+            output.subscribe(name)
 
         def control_node():
             try:
@@ -165,7 +167,7 @@ def run(connection, config, *, data_port=None):
             controller.start()
             subscribed = standby = ready = False
             started_at = None
-            samples = {}
+            samples = WaveSamples()
             ready_deadline = time.monotonic() + 20
             first_action_deadline = None
             while True:
@@ -201,13 +203,7 @@ def run(connection, config, *, data_port=None):
                     and node is not None
                     and node.interface.is_connected()
                 ):
-                    send_message(
-                        connection,
-                        ready=config.sharpa.side,
-                        node_id=config.node_id,
-                        feedback_timeout_s=config.feedback_timeout_s,
-                        input_timeout_s=config.input_timeout_s,
-                    )
+                    send_message(connection, ready=config.sharpa.side)
                     ready = True
                 if not ready and time.monotonic() >= ready_deadline:
                     raise RuntimeError("Wave node did not reach disarmed standby")
@@ -219,30 +215,21 @@ def run(connection, config, *, data_port=None):
                         time.monotonic() + config.control.start_countdown_sec + 5
                     )
                     control.send_multipart([b"control", b"START"])
-                    if data_port is not None:
-                        send_message(connection, started_at=started_at)
                 while output.poll(0):
                     message = unpack_data_message(output.recv_multipart())
-                    action = message["topic"].startswith("action/")
-                    data = message["data"]
-                    stamp = message["timestamp"] if action else data["stamp"]
-                    if action and started_at is None:
+                    kind = topics.get(message["topic"])
+                    if kind == "action" and started_at is None:
                         raise RuntimeError("Wave acknowledged a target before operator start")
-                    if started_at is not None and stamp >= started_at:
-                        lifetime = config.input_timeout_s if action else config.feedback_timeout_s
-                        samples["action" if action else "state"] = (
-                            stamp,
-                            stamp + lifetime,
-                            data["q"],
-                        )
+                    if kind is not None and started_at is not None:
+                        samples.update(kind, message, lifetimes[kind], since=started_at)
                 if (
                     first_action_deadline
-                    and "action" not in samples
+                    and "action" not in samples.latest
                     and time.monotonic() >= first_action_deadline
                 ):
                     raise RuntimeError("Wave did not acknowledge a target after start")
                 if "sample" in requested:
-                    send_message(connection, sample=samples)
+                    send_message(connection, sample=samples.latest)
                 time.sleep(0.005)
         except Exception as exc:  # noqa: BLE001 - report the fault before cleanup.
             failure = str(exc)
@@ -300,25 +287,10 @@ def run(connection, config, *, data_port=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config")
-    transport = parser.add_mutually_exclusive_group(required=True)
-    transport.add_argument("--fd", type=int)
-    transport.add_argument("--stdio", action="store_true")
-    parser.add_argument("--data-port", type=int)
+    parser.add_argument("--fd", type=int, required=True)
     parser.add_argument("--mock-only", action="store_true")
     args = parser.parse_args()
-    if args.stdio != (args.data_port is not None):
-        parser.error("--stdio and --data-port must be used together")
-    if args.data_port is not None and not 1 <= args.data_port <= 65535:
-        parser.error("--data-port must be between 1 and 65535")
-    with ExitStack() as resources:
-        if args.stdio:
-            # Keep native SDK logs and child stdout out of the control stream.
-            protocol_output = os.dup(sys.stdout.fileno())
-            resources.callback(os.close, protocol_output)
-            os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-            connection = PipeConnection(sys.stdin.fileno(), protocol_output)
-        else:
-            connection = resources.enter_context(Connection(args.fd))
+    with Connection(args.fd) as connection:
         initialized = False
         try:
             from dexim.sharpa.node.config import load_config
@@ -335,7 +307,7 @@ def main():
                         "Live Wave requires the qualified left-hand configuration and saved neutral alignment"
                     )
             initialized = True
-            return int(not run(connection, config, data_port=args.data_port))
+            return int(not run(connection, config))
         except Exception as exc:  # noqa: BLE001 - report startup or cleanup failure to XR.
             print(f"Wave service: {exc}", file=sys.stderr, flush=True)
             with suppress(OSError):

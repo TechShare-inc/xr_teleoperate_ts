@@ -1,5 +1,6 @@
 import time
 import argparse
+import math
 from multiprocessing import Value, Array, Lock
 import threading
 import logging_mp
@@ -79,11 +80,11 @@ if __name__ == '__main__':
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
     parser.add_argument('--wave-config', help='Dexim Sharpa site configuration for --ee sharpa_wave')
-    parser.add_argument('--wave-python', help='Python executable for the Wave environment on the local or remote host')
-    parser.add_argument('--wave-host', help='SSH destination for the Ubuntu Wave host (user@host)')
-    parser.add_argument('--wave-remote-root', help='Absolute repository path on the Wave host')
-    parser.add_argument('--wave-data-port', type=int, default=5556, help='Thor loopback port for forwarded Wave telemetry')
-    parser.add_argument('--wave-remote-data-port', type=int, help='Ubuntu loopback port (defaults to --wave-data-port)')
+    parser.add_argument('--wave-python', help='Python executable for the local Wave environment')
+    parser.add_argument('--wave-endpoint', help='ZeroMQ telemetry endpoint from the independently running Wave host')
+    parser.add_argument('--wave-node-id', default='sharpa', help='Node ID published by the Wave host')
+    parser.add_argument('--wave-max-sample-age', type=float, default=0.3,
+                        help='Maximum age in seconds of Wave telemetry recorded from the host')
     # network parameters
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
@@ -107,23 +108,23 @@ if __name__ == '__main__':
 
     if args.ee == "dex1_internal" and args.motion:
         parser.error("--ee dex1_internal does not currently support --motion.")
-    if args.ee == "sharpa_wave":
+    if args.wave_endpoint is not None:
+        if args.ee != "sharpa_wave" or not args.record:
+            parser.error("--wave-endpoint requires --ee sharpa_wave and --record.")
+        if not args.wave_endpoint.startswith("tcp://") or not args.wave_node_id:
+            parser.error("Wave recording requires a TCP endpoint and a nonempty node ID.")
+        if args.wave_config or args.wave_python:
+            parser.error("--wave-endpoint cannot be combined with local Wave configuration.")
+        if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
+            parser.error("--wave-max-sample-age must be finite and positive.")
+    elif args.ee == "sharpa_wave":
         if not args.wave_config:
             parser.error("--ee sharpa_wave requires --wave-config.")
         if not args.wave_python:
             parser.error("--ee sharpa_wave requires --wave-python from the Wave Conda environment.")
-        if args.wave_host:
-            if not args.wave_remote_root:
-                parser.error("--wave-host requires --wave-remote-root.")
-            if not all(os.path.isabs(path) for path in (args.wave_config, args.wave_python, args.wave_remote_root)):
-                parser.error("Remote Wave paths must be absolute paths on the Ubuntu host.")
-            ports = (args.wave_data_port, args.wave_remote_data_port)
-            if any(port is not None and not 1 <= port <= 65535 for port in ports):
-                parser.error("Wave data ports must be between 1 and 65535.")
-        elif args.wave_remote_root:
-            parser.error("--wave-remote-root requires --wave-host.")
 
     wave = None
+    wave_telemetry = None
     exit_status = 0
     try:
         # setup dds communication domains id
@@ -212,12 +213,10 @@ if __name__ == '__main__':
 
         # end-effector
         if args.ee == "sharpa_wave":
-            from teleop.robot_control.wave_session import RemoteWaveSession, WaveSession
-            if args.wave_host:
-                wave = RemoteWaveSession(
-                    args.wave_host, args.wave_remote_root, args.wave_python,
-                    args.wave_config, data_port=args.wave_data_port,
-                    remote_data_port=args.wave_remote_data_port, simulation=args.sim,
+            from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
+            if args.wave_endpoint is not None:
+                wave_telemetry = WaveTelemetry(
+                    args.wave_endpoint, args.wave_node_id, args.wave_max_sample_age,
                 )
             else:
                 wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
@@ -309,6 +308,8 @@ if __name__ == '__main__':
             if wave is not None:
                 wave.check()
                 READY = wave.side is not None
+            if wave_telemetry is not None:
+                wave_telemetry.recording_positions()
             if START and READY:
                 break
             time.sleep(0.033)
@@ -345,10 +346,31 @@ if __name__ == '__main__':
                     right_wrist_img = img_client.get_right_wrist_frame()
 
             # record mode
+            host_wave_positions = ([], [])
+            missing_wave = []
+            if wave_telemetry is not None:
+                host_wave_positions = wave_telemetry.recording_positions()
+            if wave_telemetry is not None and (RECORD_RUNNING or RECORD_TOGGLE):
+                missing_wave = [
+                    name for name, positions in zip(
+                        ("measured joint positions", "accepted targets"), host_wave_positions,
+                    )
+                    if not positions
+                ]
+                if RECORD_RUNNING and missing_wave:
+                    reason = f"Stale or missing Wave telemetry: {', '.join(missing_wave)}"
+                    RECORD_RUNNING = False
+                    RECORD_TOGGLE = False
+                    recorder.save_episode(incomplete_reason=reason)
+                    logger_mp.error(f"Wave episode saved as incomplete. {reason}")
             if args.record and RECORD_TOGGLE:
                 RECORD_TOGGLE = False
                 if not RECORD_RUNNING:
-                    if recorder.create_episode():
+                    if missing_wave:
+                        logger_mp.warning(
+                            f"Recording requires fresh Wave telemetry for {', '.join(missing_wave)}."
+                        )
+                    elif recorder.create_episode():
                         RECORD_RUNNING = True
                     else:
                         logger_mp.error("Failed to create episode. Recording not started.")
@@ -418,7 +440,11 @@ if __name__ == '__main__':
             if args.record:
                 READY = recorder.is_ready() # now ready to (2) enter RECORD_RUNNING state
                 # dex hand or gripper
-                if wave is not None:
+                if wave_telemetry is not None:
+                    left_ee_state, left_hand_action = host_wave_positions
+                    right_ee_state, right_hand_action = [], []
+                    current_body_state, current_body_action = [], []
+                elif wave is not None:
                     wave_state, wave_action = wave.recording_positions() if RECORD_RUNNING else ([], [])
                     left_ee_state, left_hand_action = (wave_state, wave_action) if wave.side == "left" else ([], [])
                     right_ee_state, right_hand_action = (wave_state, wave_action) if wave.side == "right" else ([], [])
@@ -563,10 +589,11 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
-                    if wave is not None:
-                        wave_key = f"{wave.side}_ee"
-                        states[wave_key]["stamp"] = wave.recording_stamps.get("state")
-                        actions[wave_key]["stamp"] = wave.recording_stamps.get("action")
+                    if wave_telemetry is not None or wave is not None:
+                        wave_source = wave_telemetry if wave_telemetry is not None else wave
+                        wave_key = "left_ee" if wave_telemetry is not None else f"{wave.side}_ee"
+                        states[wave_key]["stamp"] = wave_source.recording_stamps.get("state")
+                        actions[wave_key]["stamp"] = wave_source.recording_stamps.get("action")
                     if args.sim:
                         sim_state = sim_state_subscriber.read_data()            
                         recorder.add_item(colors=colors, depths=depths, states=states, actions=actions, sim_state=sim_state)
@@ -587,7 +614,10 @@ if __name__ == '__main__':
         if args.ee == "sharpa_wave":
             exit_status = 1
     finally:
-        wave_shutdown_confirmed = wave is None
+        if wave_telemetry is not None:
+            wave_telemetry.close()
+        # Automatic homing requires a confirmed stop of a configured Wave.
+        wave_shutdown_confirmed = wave is None and wave_telemetry is None
         if wave is not None:
             try:
                 wave.close()

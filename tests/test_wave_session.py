@@ -1,12 +1,9 @@
 """Mock Wave process integration, runnable from the pinned Sharpa environment."""
 
 import math
-import os
-import socket
 import sys
 import time
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -22,11 +19,11 @@ from dexim.core.messages import (
     pack_data_message,
 )
 
-from teleop.robot_control.wave_session import RemoteWaveSession, WaveSession
+from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
 
 
-@pytest.fixture(params=["local", "remote"])
-def mock_wave(tmp_path, request, monkeypatch):
+@pytest.fixture
+def mock_wave(tmp_path):
     context = zmq.Context()
     publisher = context.socket(zmq.PUB)
     publisher.bind("tcp://127.0.0.1:*")
@@ -66,22 +63,7 @@ def mock_wave(tmp_path, request, monkeypatch):
         message = HandState(42, "left", stamp, joints)
         publisher.send_multipart(pack_data_message(topic, stamp, [message.to_dict()]))
 
-    if request.param == "remote":
-        # Both processes run on this host, so the subscriber can connect
-        # directly. Keep the same stdio protocol as SSH without requiring sshd.
-        ssh = tmp_path / "ssh"
-        ssh.write_text('#!/bin/sh\nfor arg do command=$arg; done\nexec sh -c "$command"\n')
-        ssh.chmod(0o700)
-        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        session = RemoteWaveSession(
-            "mock-host", str(Path(__file__).resolve().parents[1]),
-            sys.executable, str(config), data_port=port, simulation=True,
-        )
-    else:
-        session = WaveSession(sys.executable, config, simulation=True)
+    session = WaveSession(sys.executable, config, simulation=True)
     try:
         yield session, publish
     finally:
@@ -100,6 +82,55 @@ def until(check, timeout=5):
             return
         time.sleep(0.01)
     pytest.fail("Timed out waiting for Wave")
+
+
+def test_wave_telemetry_tracks_streams_independently_and_ignores_older_samples(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    context = zmq.Context()
+    publisher = context.socket(zmq.XPUB)
+    publisher.bind("tcp://127.0.0.1:*")
+    endpoint = publisher.getsockopt_string(zmq.LAST_ENDPOINT)
+    telemetry = WaveTelemetry(endpoint, "hand", max_sample_age=0.3)
+    topics = TopicBuilder()
+    observation = topics.observation.joint_state("hand")
+    action = topics.action.joint_cmd("hand")
+    measured = [0.1] * 22
+    accepted = [0.2] * 22
+
+    def send(topic, stamp, positions):
+        publisher.send_multipart(pack_data_message(
+            topic, now if topic == observation else stamp,
+            {"stamp": stamp, "q": positions},
+        ))
+
+    def wait_for_subscription(topic_set):
+        while publisher.poll(0):
+            subscribed, *topic = publisher.recv()
+            if subscribed:
+                topic_set.add(bytes(topic))
+        return {observation, action} <= topic_set
+
+    try:
+        assert telemetry.recording_positions() == ([], [])
+        subscriptions = set()
+        until(lambda: wait_for_subscription(subscriptions))
+        send(observation, now, measured)
+        send(observation, now - 0.1, [0.0] * 22)
+        send(action, now, accepted)
+        until(lambda: telemetry.recording_positions() == (measured, accepted))
+        assert telemetry.recording_stamps == {"state": now, "action": now}
+
+        now += 0.4
+        send(observation, now, measured)
+        until(lambda: telemetry.recording_positions() == (measured, []))
+        assert telemetry.recording_stamps == {"state": now}
+        send(action, now, accepted)
+        until(lambda: telemetry.recording_positions() == (measured, accepted))
+    finally:
+        telemetry.close()
+        publisher.close(linger=0)
+        context.term()
 
 
 @pytest.mark.parametrize("input_after_start", [None, False, True])
