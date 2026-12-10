@@ -506,28 +506,21 @@ Each recorded XR frame includes the latest fresh measured hand positions in `sta
 
 #### Two Wave hands on the Host PC
 
-Use separate qualified left and right site configurations. Give them distinct `node_id` and `data_endpoint` values and use the same Wave SDK installation. The commands below assume `sharpa` on port 5556 and `sharpa-right` on port 5557. The Host PC waits for both gloves and both Waves to reach readiness before starting. A fault on either side or Ctrl-C stops both hands.
+Use a qualified site YAML and a saved neutral capture for each glove. On the Host PC, activate the Wave environment and place the site files at `.local/teleop/left.yaml` and `.local/teleop/right.yaml`. Use the same Wave SDK installation for both. The launcher assumes node `sharpa` on `tcp://127.0.0.1:5556` and `sharpa-right` on `tcp://127.0.0.1:5557` for recording. [Wave setup and calibration](integrations/sharpa/README.md)
 
-```bash
-dexim-sharpa teleop --config /home/operator/wave/live-left.yaml \
-  --config /home/operator/wave/live-right.yaml
-```
+For a different installation, create `.local/teleop/host.env` on the Host PC and set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, and `WAVE_RIGHT_CONFIG` to the absolute paths for your executable and site files. Add any SDK library environment variables your installation requires. The launcher reads this file as Bash.
 
-For loopback publishers, forward both ports from Thor. Then run the XR recorder from `teleop/` on Thor.
+Run each command from the repository root on the machine shown.
 
-```bash
-ssh -NT -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:5556:127.0.0.1:5556 -L 127.0.0.1:5557:127.0.0.1:5557 \
-  operator@192.168.125.50
-```
+| Machine | Command | When to run |
+| --- | --- | --- |
+| H2-Plus | `sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP` | Start first when the hands are on the H2-Plus subnets. Leave it running. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
+| Host PC | `./integrations/sharpa/tools/wave.sh check` | Optional site YAML validation with the motors idle. |
+| Host PC | `./integrations/sharpa/tools/wave.sh host` | Starts motion when both gloves and Waves are ready. Press Ctrl-C to stop both. Add `30` to stop after 30 seconds of tracking. |
+| Thor | `./integrations/sharpa/tools/wave.sh tunnel USER@HOST_PC` | Use a separate terminal and leave it open for loopback publishers. |
+| Thor | `./integrations/sharpa/tools/wave.sh record` | Run in the XR Python environment. Press `r` for XR wrist tracking, `s` to toggle recording, and `q` to exit. |
 
-```bash
-python teleop_hand_and_arm.py --arm H2 --ee sharpa_wave --record \
-  --wave-endpoint tcp://127.0.0.1:5556 \
-  --wave-right-endpoint tcp://127.0.0.1:5557
-```
-
-Thor records the right hand in `states.right_ee` and `actions.right_ee`. Recording requires fresh samples from every configured hand. With two gloves, unchanged SDK poses do not refresh either hand's input deadline.
+The Host PC controls and publishes independently of Thor. A fault on either side stops both Waves. The launcher prints the report path under `.local/teleop/runs/`. Thor records in `states.left_ee`, `states.right_ee`, `actions.left_ee`, and `actions.right_ee`. Recording requires fresh samples from both hands. With two gloves, unchanged SDK poses do not refresh either hand's input deadline.
 
 #### Local Wave service
 
