@@ -9,7 +9,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
-def neutral_rotation(frames):
+def neutral_direction(frames):
     frames = np.asarray(frames, dtype=float)
     if frames.ndim != 3 or frames.shape[1:] != (25, 7) or len(frames) < 10:
         raise ValueError("neutral alignment requires at least 10 complete frames")
@@ -34,7 +34,11 @@ def neutral_rotation(frames):
         raise ValueError("neutral fingers must point in a common direction")
     if np.max(np.linalg.norm(directions - directions.mean(axis=0), axis=2)) > 0.1:
         raise ValueError("hold the neutral hand still during capture")
-    forward /= np.linalg.norm(forward)
+    return forward / np.linalg.norm(forward)
+
+
+def neutral_rotation(frames):
+    forward = neutral_direction(frames)
     target = np.array([0.0, 0.0, 1.0])
     axis = np.cross(forward, target)
     sine = np.linalg.norm(axis)
@@ -66,7 +70,7 @@ def load_alignment(path, config, asset_manifest):
     ):
         raise ValueError("alignment quaternion must be finite and unit length")
     rotation = Rotation.from_quat(q[[1, 2, 3, 0]])
-    if rotation.magnitude() > np.radians(45):
+    if config.retargeting.backend == "v4" and rotation.magnitude() > np.radians(45):
         raise ValueError("alignment rotation exceeds 45 degrees")
     return rotation
 

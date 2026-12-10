@@ -48,17 +48,24 @@ def build_node(config, **node_options) -> SharpaControlNode:
             model, profile = load_hardware_profile(
                 config.interface.profile, config.interface.serial, config.sharpa.side
             )
+            retargeting = config.sharpa.retargeting
+            limits = dict(zip(model.names, zip(model.lower, model.upper)))
+            backend = partial(NativeSolver, position_limits=limits)
+            if retargeting.backend == "vector":
+                from dexim.sharpa.node.vector_solver import VectorSolver
+
+                if not retargeting.neutral_alignment:
+                    raise ValueError("vector retargeting requires a captured neutral alignment")
+                backend = partial(
+                    VectorSolver, position_limits=limits,
+                    alignment_path=retargeting.neutral_alignment,
+                )
             retargeter = Retargeter(
                 config.sharpa.side,
                 config.sharpa.get_glove_id(),
-                assets_dir=config.sharpa.retargeting.assets_dir,
-                result_timeout_s=config.sharpa.retargeting.result_timeout_s,
-                backend_factory=partial(
-                    NativeSolver,
-                    position_limits=dict(
-                        zip(model.names, zip(model.lower, model.upper))
-                    ),
-                ),
+                assets_dir=retargeting.assets_dir,
+                result_timeout_s=retargeting.result_timeout_s,
+                backend_factory=backend,
             )
             interface = SharpaInterface(
                 model,

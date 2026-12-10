@@ -79,7 +79,11 @@ if __name__ == '__main__':
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
     parser.add_argument('--wave-config', help='Dexim Sharpa site configuration for --ee sharpa_wave')
-    parser.add_argument('--wave-python', help='Override the Python executable for the bundled Sharpa environment')
+    parser.add_argument('--wave-python', help='Python executable for the Wave environment on the local or remote host')
+    parser.add_argument('--wave-host', help='SSH destination for the Ubuntu Wave host (user@host)')
+    parser.add_argument('--wave-remote-root', help='Absolute repository path on the Wave host')
+    parser.add_argument('--wave-data-port', type=int, default=5556, help='Thor loopback port for forwarded Wave telemetry')
+    parser.add_argument('--wave-remote-data-port', type=int, help='Ubuntu loopback port (defaults to --wave-data-port)')
     # network parameters
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
@@ -106,10 +110,18 @@ if __name__ == '__main__':
     if args.ee == "sharpa_wave":
         if not args.wave_config:
             parser.error("--ee sharpa_wave requires --wave-config.")
-        if args.wave_python is None:
-            args.wave_python = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
-            if not os.path.isfile(args.wave_python):
-                parser.error("Set up Wave with python3 integrations/sharpa/tools/setup_wave.py from the repository root, or provide --wave-python.")
+        if not args.wave_python:
+            parser.error("--ee sharpa_wave requires --wave-python from the Wave Conda environment.")
+        if args.wave_host:
+            if not args.wave_remote_root:
+                parser.error("--wave-host requires --wave-remote-root.")
+            if not all(os.path.isabs(path) for path in (args.wave_config, args.wave_python, args.wave_remote_root)):
+                parser.error("Remote Wave paths must be absolute paths on the Ubuntu host.")
+            ports = (args.wave_data_port, args.wave_remote_data_port)
+            if any(port is not None and not 1 <= port <= 65535 for port in ports):
+                parser.error("Wave data ports must be between 1 and 65535.")
+        elif args.wave_remote_root:
+            parser.error("--wave-remote-root requires --wave-host.")
 
     wave = None
     exit_status = 0
@@ -200,8 +212,15 @@ if __name__ == '__main__':
 
         # end-effector
         if args.ee == "sharpa_wave":
-            from teleop.robot_control.wave_session import WaveSession
-            wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
+            from teleop.robot_control.wave_session import RemoteWaveSession, WaveSession
+            if args.wave_host:
+                wave = RemoteWaveSession(
+                    args.wave_host, args.wave_remote_root, args.wave_python,
+                    args.wave_config, data_port=args.wave_data_port,
+                    remote_data_port=args.wave_remote_data_port, simulation=args.sim,
+                )
+            else:
+                wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
         elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
@@ -544,6 +563,10 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
+                    if wave is not None:
+                        wave_key = f"{wave.side}_ee"
+                        states[wave_key]["stamp"] = wave.recording_stamps.get("state")
+                        actions[wave_key]["stamp"] = wave.recording_stamps.get("action")
                     if args.sim:
                         sim_state = sim_state_subscriber.read_data()            
                         recorder.add_item(colors=colors, depths=depths, states=states, actions=actions, sim_state=sim_state)
@@ -564,16 +587,19 @@ if __name__ == '__main__':
         if args.ee == "sharpa_wave":
             exit_status = 1
     finally:
+        wave_shutdown_confirmed = wave is None
         if wave is not None:
             try:
                 wave.close()
+                wave_shutdown_confirmed = True
             except Exception as exc:
-                logger_mp.error(f"Failed to shut down Wave: {exc}")
+                logger_mp.error(f"Arm homing skipped because Wave shutdown failed ({exc})")
                 exit_status = 1
-        try:
-            arm_ctrl.ctrl_dual_arm_go_home()
-        except Exception as e:
-            logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
+        if wave_shutdown_confirmed:
+            try:
+                arm_ctrl.ctrl_dual_arm_go_home()
+            except Exception as e:
+                logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
         
         try:
             if args.ipc:

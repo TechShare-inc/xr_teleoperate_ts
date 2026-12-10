@@ -1,9 +1,15 @@
 """Mock Wave process integration, runnable from the pinned Sharpa environment."""
 
 import math
+import os
+import socket
 import sys
 import time
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 pytest.importorskip("dexim.sharpa")
@@ -16,11 +22,11 @@ from dexim.core.messages import (
     pack_data_message,
 )
 
-from teleop.robot_control.wave_session import WaveSession
+from teleop.robot_control.wave_session import RemoteWaveSession, WaveSession
 
 
-@pytest.fixture
-def mock_wave(tmp_path):
+@pytest.fixture(params=["local", "remote"])
+def mock_wave(tmp_path, request, monkeypatch):
     context = zmq.Context()
     publisher = context.socket(zmq.PUB)
     publisher.bind("tcp://127.0.0.1:*")
@@ -60,7 +66,22 @@ def mock_wave(tmp_path):
         message = HandState(42, "left", stamp, joints)
         publisher.send_multipart(pack_data_message(topic, stamp, [message.to_dict()]))
 
-    session = WaveSession(sys.executable, config, simulation=True)
+    if request.param == "remote":
+        # Both processes run on this host, so the subscriber can connect
+        # directly. Keep the same stdio protocol as SSH without requiring sshd.
+        ssh = tmp_path / "ssh"
+        ssh.write_text('#!/bin/sh\nfor arg do command=$arg; done\nexec sh -c "$command"\n')
+        ssh.chmod(0o700)
+        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        session = RemoteWaveSession(
+            "mock-host", str(Path(__file__).resolve().parents[1]),
+            sys.executable, str(config), data_port=port, simulation=True,
+        )
+    else:
+        session = WaveSession(sys.executable, config, simulation=True)
     try:
         yield session, publish
     finally:
@@ -109,6 +130,8 @@ def test_wave_requires_operator_start_and_fresh_input(mock_wave, input_after_sta
         state, action = session.recording_positions()
         if action and state:
             assert len(state) == len(action) == 22
+            assert set(session.recording_stamps) == {"state", "action"}
+            assert min(session.recording_stamps.values()) > before_start
             actions.add(tuple(action))
         return len(actions) >= 3
 
@@ -126,6 +149,38 @@ def test_wave_requires_operator_start_and_fresh_input(mock_wave, input_after_sta
     assert session.process.wait(timeout=5) != 0
 
 
+@pytest.mark.parametrize("stall_xr", [False, True])
+def test_wave_stops_while_tracking(mock_wave, stall_xr):
+    session, publish = mock_wave
+
+    def standby():
+        publish()
+        session.check()
+        return session.side is not None
+
+    until(standby)
+    session.start()
+
+    def tracking():
+        publish()
+        session.check()
+        return bool(session.recording_positions()[1])
+
+    until(tracking)
+    if not stall_xr:
+        session.close()
+        assert session.process.returncode == 0
+        return
+
+    deadline = time.monotonic() + 4
+    while session.process.poll() is None and time.monotonic() < deadline:
+        publish()
+        time.sleep(0.01)
+    assert session.process.poll() == 1
+    with pytest.raises(RuntimeError, match="XR heartbeat lost"):
+        session.check()
+
+
 def test_wave_cleans_up_after_configuration_error(tmp_path):
     config = tmp_path / "invalid.yaml"
     config.write_text("{}")
@@ -136,3 +191,158 @@ def test_wave_cleans_up_after_configuration_error(tmp_path):
     finally:
         session.close()
     assert session.process.poll() != 0
+
+
+@pytest.fixture
+def mock_wave_node(monkeypatch):
+    from dexim.sharpa.model import mock_model
+    from dexim.sharpa.node import node as node_module
+    from dexim.sharpa.node.config import RetargetingConfig, SharpaConfig, SharpaNodeConfig
+
+    monkeypatch.setattr(
+        node_module.PubSubDeviceNode,
+        "__init__",
+        lambda self, **_: setattr(self, "is_publishing", True),
+    )
+    receiver = Mock()
+    receiver.receive.return_value = None
+    publisher = Mock()
+    monkeypatch.setattr(node_module, "SkeletonReceiver", lambda *_: receiver)
+    monkeypatch.setattr(node_module, "DataPlanePublisher", lambda *_: publisher)
+
+    model = mock_model()
+    interface = Mock(model=model, fault=None, generation=1, feedback_age_s=None, timings={})
+    interface.is_connected.return_value = True
+    retargeter = Mock(joint_names=model.names, generation=1)
+    config = SharpaNodeConfig(
+        sharpa=SharpaConfig("left", 42, RetargetingConfig(0, list(range(25)), result_timeout_s=0.1)),
+        input_timeout_s=0.4,
+    )
+    clock = Mock(return_value=100.0)
+    node = node_module.SharpaControlNode(
+        config, interface=interface, retargeter=retargeter, subscriber=Mock(),
+        monotonic=clock, wall_clock=clock,
+    )
+    monkeypatch.setattr(node, "report_status", Mock())
+    node.generation = 1
+    node._requested = node._armed = True
+    return node, clock, receiver, publisher
+
+
+def test_wave_target_uses_remaining_source_lifetime(mock_wave_node, monkeypatch):
+    from dexim.sharpa.node import node as node_module
+    from dexim.sharpa.node.retargeter import RetargetingResult
+
+    node, clock, receiver, publisher = mock_wave_node
+    node._source_floor = 99.0
+    monkeypatch.setattr(node_module, "normalize_hand_state", Mock(return_value=np.zeros((25, 7))))
+    receiver.receive.return_value = HandState(42, "left", 99.61, [])
+    node.retargeter.poll.return_value = RetargetingResult(
+        frame_index=1, side="left", glove_id=42, generation=1,
+        submitted_at=100.0, completed_at=100.0, deadline=100.1, q=np.zeros(22),
+        accepted=True, rejection_reason=None, solver_success=True, native_success=True,
+        return_status="success",
+        solve_time_s=0.001, joint_names=node.interface.model.names,
+    )
+    node._run_pipeline()
+    assert node.fault is None
+    assert node.retargeter.submit.call_args.kwargs["deadline"] == pytest.approx(100.01)
+    assert node.interface.write.call_args.kwargs["deadline"] == pytest.approx(100.01)
+    publisher.publish_action.assert_called_once()
+
+    receiver.receive.return_value = None
+    clock.return_value = max(100.02, node._next_tick)
+    node._run_pipeline()
+    assert node.fault == "input freshness deadline exceeded"
+    node.interface.write.assert_called_once()
+    node.interface.disarm.assert_called_once()
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_wave_skips_failed_solve_without_renewing_deadline(mock_wave_node, recover):
+    from dexim.sharpa.node.retargeter import RetargetingResult
+
+    node, clock, _, publisher = mock_wave_node
+    interface, retargeter = node.interface, node.retargeter
+    node._input_at = 100.0
+    failure = RetargetingResult(
+        frame_index=1, side="left", glove_id=42, generation=1,
+        submitted_at=100.0, completed_at=100.0, deadline=100.2, q=None,
+        accepted=False, rejection_reason="native optimizer reported failure",
+        solver_success=False, native_success=False, return_status="iteration limit",
+        solve_time_s=0.001, joint_names=interface.model.names,
+    )
+    retargeter.poll.return_value = failure
+    node._run_pipeline()
+    assert node.fault is None
+    assert node._requested and node._armed
+    assert node.rejected_count == 1
+    assert node.last_rejection["solver_status"] == "iteration limit"
+    assert node._result_due_at == pytest.approx(100.1)
+    interface.write.assert_not_called()
+    publisher.publish_action.assert_not_called()
+
+    if recover:
+        clock.return_value = 100.05
+        retargeter.poll.return_value = replace(
+            failure, frame_index=2, accepted=True, rejection_reason=None, q=np.zeros(22),
+            solver_success=True, native_success=True, return_status="success",
+        )
+        node._run_pipeline()
+        assert node.fault is None and node.accepted_count == 1
+        assert node._result_due_at is None
+        interface.write.assert_called_once()
+        publisher.publish_action.assert_called_once()
+    else:
+        clock.return_value = node._input_at = 100.11
+        retargeter.poll.return_value = replace(failure, frame_index=2, submitted_at=100.11)
+        node._run_pipeline()
+        assert node.fault == "optimizer result deadline exceeded"
+        interface.write.assert_not_called()
+        interface.disarm.assert_called_once()
+
+
+def test_wave_poc_tolerance_only_accepts_armed_feedback(monkeypatch):
+    from dexim.core.robot_interface import JointCommand
+    from dexim.sharpa.interface import sharpa_interface as interface_module
+    from dexim.sharpa.interface.backend import MockBackend
+    from dexim.sharpa.model import mock_model
+
+    model = mock_model()
+    profile = {
+        "serial": "test-wave", "side": "left", "firmware": "test",
+        "qualified": True, "qualification_record": "mock test",
+        "arm_sequence": ["verify_source", "verify_mode", "seed", "enable"],
+        "stop_sequence": ["disable"], "joint_names": model.names,
+        "lower": model.lower, "upper": model.upper, "max_velocity": model.max_velocity,
+        "feedback_limit_tolerance_rad": math.radians(5),
+    }
+    backend = MockBackend()
+    monkeypatch.setattr(interface_module, "NativeBackend", lambda *_: backend)
+    interface = interface_module.SharpaInterface(
+        model, serial="test-wave", sdk_root="unused", profile=profile,
+        command_timeout_s=1.0,
+    )
+    try:
+        interface.connect()
+        interface.arm(1)
+        backend.q[0] = model.upper[0] + math.radians(2)
+        measured = interface.read()
+        assert measured.q[0] == pytest.approx(backend.q[0])
+        with pytest.raises(ValueError, match="joint position exceeds"):
+            interface.write(JointCommand(q=measured.q, stamp=time.time()))
+
+        interface.disarm()
+        with pytest.raises(ValueError, match="feedback for left_thumb_CMC_FE"):
+            interface.read()
+
+        backend.q[0] = 0.0
+        interface.disconnect()
+        interface.connect()
+        interface.arm(interface.generation + 1)
+        backend.q[0] = model.upper[0] + math.radians(6)
+        with pytest.raises(ValueError, match="feedback for left_thumb_CMC_FE"):
+            interface.read()
+        assert interface.fault is not None
+    finally:
+        interface.close()
