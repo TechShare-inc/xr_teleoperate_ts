@@ -1162,10 +1162,12 @@ class GStreamerCamera(BaseCamera):
     """Capture NVIDIA Argus camera frames using GStreamer appsink."""
 
     def __init__(
-        self, cam_topic, sensor_id, img_shape, fps,
-        enable_zmq=True, zmq_port=55555,
-        enable_webrtc=False, webrtc_port=66666,
-        webrtc_codec=None
+            self, cam_topic, sensor_id, img_shape, fps,
+            enable_zmq=True, zmq_port=55555,
+            enable_webrtc=False, webrtc_port=66666,
+            webrtc_codec=None,
+            source="argus",
+            warmup_frames=0
     ):
         super().__init__(
             cam_topic, img_shape, fps,
@@ -1181,21 +1183,36 @@ class GStreamerCamera(BaseCamera):
         self.pipeline = None
         self.sink = None
         self._timeout_count = 0
+        self._warmup_frames = int(warmup_frames)
 
         Gst.init(None)
 
         height, width = map(int, img_shape)
 
-        pipeline_str = (
-            f"nvarguscamerasrc sensor-id={int(sensor_id)} ! "
-            f"video/x-raw(memory:NVMM),"
-            f"width={width},height={height},framerate={int(fps)}/1 ! "
-            "nvvidconv ! "
-            "video/x-raw,format=RGBA ! "
-            "videoconvert ! "
-            "video/x-raw,format=BGR ! "
-            "appsink name=sink sync=false max-buffers=1 drop=true"
-        )
+        if source == "argus":
+            pipeline_str = (
+                f"nvarguscamerasrc sensor-id={int(sensor_id)} ! "
+                f"video/x-raw(memory:NVMM),"
+                f"width={width},height={height},framerate={int(fps)}/1 ! "
+                "nvvidconv ! "
+                "video/x-raw,format=RGBA ! "
+                "videoconvert ! "
+                "video/x-raw,format=BGR ! "
+                "appsink name=sink sync=false max-buffers=1 drop=true"
+            )
+
+        elif source == "v4l2":
+            pipeline_str = (
+                f"v4l2src device=/dev/video{int(sensor_id)} ! "
+                f"video/x-raw,format=UYVY,"
+                f"width={width},height={height},framerate={int(fps)}/1 ! "
+                "videoconvert ! "
+                "video/x-raw,format=BGR ! "
+                "appsink name=sink sync=false max-buffers=1 drop=true"
+            )
+
+        else:
+            raise ValueError(f"Unsupported GStreamer source: {source}")
 
         try:
             self.pipeline = Gst.parse_launch(pipeline_str)
@@ -1237,6 +1254,10 @@ class GStreamerCamera(BaseCamera):
             return
 
         self._timeout_count = 0
+
+        if self._warmup_frames > 0:
+            self._warmup_frames -= 1
+            return
 
         buffer = sample.get_buffer()
         success, map_info = buffer.map(Gst.MapFlags.READ)
@@ -1463,6 +1484,8 @@ class ImageServer:
                         enable_webrtc=enable_webrtc,
                         webrtc_port=webrtc_port,
                         webrtc_codec=webrtc_codec,
+                        source=cam_cfg.get("source", "argus"),
+                        warmup_frames=cam_cfg.get("warmup_frames", 0),
                     )
 
                 elif cam_type == "opencv":
@@ -1568,7 +1591,9 @@ class ImageServer:
                 try:
                     camera._update_frame()
                 except Exception as e:
-                    logger_mp.error(f"[Image Server] Error updating frame for {cam_topic} camera")
+                    logger_mp.exception(
+                        f"[Image Server] Error updating frame for {cam_topic} camera: {e}"
+                    )
                     self._stop_event.set()
                     break
                 next_frame_time += interval
