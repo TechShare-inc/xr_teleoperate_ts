@@ -211,20 +211,22 @@ class SharpaInterface:
         req.result, req.error = result, error
         req.done.set()
 
-    def _invalidate(self) -> None:
+    def _invalidate(self, fault: str | None = None) -> None:
         self._armed = False
         self._generation += 1
         self._accepted = None
         self._limited_at = None
         self._target_deadline = None
         if self._target is not None:
-            self._finish(self._target, error=RuntimeError("target superseded by stop"))
+            self._finish(
+                self._target, error=RuntimeError(fault or "target superseded by stop")
+            )
             self._target = None
 
     def _latch(self, reason: str) -> None:
         with self._condition:
             self._fault = reason
-            self._invalidate()
+            self._invalidate(reason)
             if not self._stop_pending and self._connected:
                 self._stop_pending = True
                 self._controls.appendleft(

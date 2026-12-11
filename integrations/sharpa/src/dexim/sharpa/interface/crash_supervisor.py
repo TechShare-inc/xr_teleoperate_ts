@@ -22,11 +22,21 @@ from dexim.sharpa.interface.backend import NativeBackend, NativeSdkSession, chec
 def _pidfd_open(pid):
     if hasattr(os, "pidfd_open"):
         return os.pidfd_open(pid)
-    # Some Python 3.10 builds omit the wrapper despite host libc/kernel support.
-    function = ctypes.CDLL(None, use_errno=True).pidfd_open
-    function.argtypes = [ctypes.c_int, ctypes.c_uint]
-    function.restype = ctypes.c_int
-    descriptor = function(pid, 0)
+    libc = ctypes.CDLL(None, use_errno=True)
+    function = getattr(libc, "pidfd_open", None)
+    if function is None:
+        # Older glibc can lack the wrapper even when Linux supports pidfds.
+        platform = os.uname()
+        if platform.sysname != "Linux" or platform.machine not in ("x86_64", "aarch64"):
+            raise RuntimeError("pidfd_open is unavailable on this platform")
+        syscall = libc.syscall
+        syscall.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_uint]
+        syscall.restype = ctypes.c_long
+        descriptor = syscall(434, pid, 0)  # __NR_pidfd_open on these Linux ABIs
+    else:
+        function.argtypes = [ctypes.c_int, ctypes.c_uint]
+        function.restype = ctypes.c_int
+        descriptor = function(pid, 0)
     if descriptor < 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
