@@ -26,12 +26,12 @@ def launch(tmp_path):
     )
     executable.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("WAVE_")}
-    env.update(WAVE_XR_PYTHON=str(executable), WAVE_CLI=str(executable))
+    env.update(TS_CAMERA_PYTHON=str(executable), WAVE_XR_PYTHON=str(executable), WAVE_CLI=str(executable))
 
     def run(*args, status=0):
         result = subprocess.run(
             [tmp_path / "ts_teleop", *args], capture_output=True, text=True,
-            env=env, timeout=5,
+            env=env, timeout=5, check=False,
         )
         assert result.returncode == status, result.stderr
         if not status:
@@ -74,3 +74,8 @@ def test_replay_runs_from_repo(launch, tmp_path):
     cwd, args = launch("replay", "my episode")
     assert cwd == tmp_path
     assert args == ["-m", "teleop.wave_replay", "my episode"]
+
+def test_camera_runs_bundled_server(launch, tmp_path):
+    cwd, args = launch("camera", "--no-affinity")
+    assert cwd == tmp_path
+    assert args == ["-m", "teleimager.image_server", "--no-affinity"]

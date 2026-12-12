@@ -141,7 +141,7 @@ For more information, you can refer to [Official Documentation ](https://support
 ```
 
 ```bash
-# Install teleimager submodule
+# Install the bundled TeleImager package
 (tv) unitree@Host:~/xr_teleoperate$ cd teleop/teleimager
 (tv) unitree@Host:~/xr_teleoperate/teleop/teleimager$ pip install -e . --no-deps
 ```
@@ -380,6 +380,8 @@ Physical deployment steps are similar to simulation, with these key differences:
 
 ## 3.1 🖼️ Image Service
 
+For the H2-Plus demo, use the [bundled Thor camera service](#thor-camera-setup) instead of the separate PC2 installation below.
+
 In the simulation environment, the image service is automatically enabled. For physical deployment, you need to manually start the image service based on your specific camera hardware. The steps are as follows:
 
 1. Install the image service program on the **Development Computing Unit PC2** of the Unitree robot (G1/H1/H1_2, etc.)
@@ -499,14 +501,31 @@ Setup creates a private Python environment and fills in missing files in `.local
 
 The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. For 3.1.1 or remote MANUS Core, calibrate in MANUS Core first and use `./ts_teleop calibrate-neutral` in place of `./ts_teleop calibrate`. Recapture neutral alignment when switching SDKs.
 
+#### Thor camera setup
+
+TeleImager ships in this checkout. On Thor with JetPack, run these commands once from the repository root. The separate camera environment uses the system Python so it can load the Jetson GStreamer bindings.
+
+```bash
+sudo apt install python3-venv python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+/usr/bin/python3 -m venv --system-site-packages .local/teleop/camera
+.local/teleop/camera/bin/python -m pip install -e './teleop/teleimager[thor]'
+gst-inspect-1.0 nvarguscamerasrc
+gst-inspect-1.0 nvvidconv
+```
+
+The last two commands check JetPack's NVIDIA camera plugins. The launcher automatically selects this environment. Set `TS_CAMERA_PYTHON` to use another interpreter. Keep the XR environment for `./ts_teleop xr`.
+
+Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
+
 #### Ubuntu Wave host with Thor XR recording
 
-Run each command from the repository root. Leave the first two processes open. Operators start and stop them manually.
+Run each command from the repository root in its own terminal. Leave the relay, Wave host and camera service open across XR sessions.
 
 | Machine | Command | Purpose |
 |---|---|---|
 | H2-Plus | `sudo ./ts_teleop relay HOST_PC_IP --configure` | Use the command printed by `network` to route the hardware traffic. |
 | Host PC | `./ts_teleop wave` | Prepare MANUS, Sharpa V4 and both Waves. Wait for “Wave ready” in disarmed standby. |
+| Thor | `./ts_teleop camera` | Start the head and wrist cameras. Wait for all three to report ready. |
 | Thor | `./ts_teleop xr --record` | Discover the host, initialize XR and enable recording. Omit `--record` for tracking alone. |
 
 Press **r** on Thor to start both hands and wrist tracking. XR waits for both hands to accept a target. Press **s** to begin or finish an episode. **q** finalizes the episode, returns both hands to standby and exits XR. The host stays open for the next session. Stop it with Ctrl-C before stopping the relay. XR skips automatic arm homing with Wave.
@@ -544,7 +563,7 @@ Hardware replay rejects incomplete episodes, approaches the first target from me
 
 The launcher writes episodes under `teleop/utils/data/<task-name>/episode_NNNN/` by default. Pass `--task-dir` and `--task-name` to change the destination. Relative paths start in `teleop/`.
 
-- Each frame in `data.json` includes a Thor Unix `timestamp` in seconds near the arm state read. `camera_timestamps` preserves available camera timestamps by color key.
+- Each frame in `data.json` includes a Thor Unix `timestamp` in seconds near the arm state read. `camera_timestamps` records the Unix time each image reached the Thor subscriber before JPEG decoding. This differs from sensor exposure time. After 100 ms without a fresh image, the client reports the frame missing and the recorder marks the episode incomplete.
 - `states.left_ee` and `states.right_ee` contain measured joint positions. The matching `actions` contain Wave SDK-accepted targets. Each has its own Host PC Unix `stamp`. Arm actions are IK targets before velocity limiting.
 - `info` includes the episode start time, configured recording frequency, H2 and Wave joint names, units, input mode and expected Sharpa V4 retargeter.
 - Thor uses the latest available samples without interpolation. `wave_sync.max_age_s` reports the largest age of any hand sample relative to its frame. `max_spread_s` reports the largest difference between hand sample timestamps within one frame.

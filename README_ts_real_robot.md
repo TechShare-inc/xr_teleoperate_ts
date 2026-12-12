@@ -129,10 +129,10 @@ unitree@PC2:~$ source ~/miniconda3/bin/activate
 ```
 
 ```bash
-# Install teleimager submodule
+# Install the bundled TeleImager package
 (tv) unitree@PC2:~/xr_teleoperate$ sudo apt install -y libusb-1.0-0-dev libturbojpeg-dev
 (tv) unitree@PC2:~/xr_teleoperate$ cd teleop/teleimager
-(tv) unitree@PC2:~/xr_teleoperate/teleop/teleimager$ pip install -e
+(tv) unitree@PC2:~/xr_teleoperate/teleop/teleimager$ pip install -e .
 (tv) unitree@PC2:~/xr_teleoperate/teleop/teleimager$ pip install -e ".[server]"
 # 添加 video 权限（非 root 用户运行）：
 (tv) unitree@PC2:~/xr_teleoperate/teleop/teleimager$ bash setup_uvc.sh

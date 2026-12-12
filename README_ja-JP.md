@@ -142,7 +142,7 @@ Ubuntu 20.04 と Ubuntu 22.04 でテスト済みです。他の OS では設定�
 ```
 
 ```bash
-# teleimager サブモジュールをインストール
+# 同梱の TeleImager をインストール
 (tv) unitree@Host:~/xr_teleoperate$ cd teleop/teleimager
 (tv) unitree@Host:~/xr_teleoperate/teleop/teleimager$ pip install -e . --no-deps
 ```

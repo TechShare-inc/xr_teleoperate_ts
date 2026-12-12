@@ -24,6 +24,7 @@ Usage: ./ts_teleop COMMAND
   relay HOST_PC_IP [--configure]
                          Forward Wave feedback on H2-Plus. Run with sudo.
                          --configure also sets up forwarding and SNAT until relay exit.
+  camera [OPTIONS]       Start the TeleImager camera service on Thor.
   xr [--host IP] [--record] [XR OPTIONS]
                          Control both hands from Thor. Discovers the host by default.
   replay EPISODE [OPTIONS]
@@ -169,6 +170,14 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         shift 2
         exec python3 "$repo_dir/integrations/sharpa/tools/relay_wave_udp.py" --host "$host_ip" "$@"
         ;;
+    camera)
+        shift
+        cd -- "$repo_dir"
+        export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
+        camera_python="$site_dir/camera/bin/python"
+        if [[ ! -x "$camera_python" ]]; then camera_python=python3; fi
+        exec "${TS_CAMERA_PYTHON:-$camera_python}" -m teleimager.image_server "$@"
+        ;;
     replay)
         shift
         cd -- "$repo_dir"
@@ -193,6 +202,7 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
             esac
             shift
         done
+        export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
         cd -- "$repo_dir/teleop"
         exec "${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py \
             --arm H2 --ee sharpa_wave "${remote[@]}" "${options[@]}"
