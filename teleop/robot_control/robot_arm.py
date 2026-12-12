@@ -1416,7 +1416,10 @@ class H1_JointIndex(IntEnum):
     kLeftElbow = 19
 
 class H2_ArmController:
-    def __init__(self, motion_mode=False, simulation_mode=False, *, start_at_home=False):
+    def __init__(self, motion_mode=False, simulation_mode=False, *, start_at_home=False, tabletop=False):
+        if tabletop and (not motion_mode or simulation_mode):
+            raise ValueError("Tabletop requires the physical H2 motion controller")
+        self.tabletop = tabletop
         logger_mp.info("Initialize H2_ArmController...")
         self.tauff_target = np.zeros(14)
         self.motion_mode = motion_mode
@@ -1462,12 +1465,25 @@ class H2_ArmController:
         self.all_motor_q = self.get_current_motor_q()
         logger_mp.debug(f"Current all body motor state q:\n{self.all_motor_q} \n")
         logger_mp.debug(f"Current two arms motor state q:\n{self.get_current_dual_arm_q()}\n")
-        logger_mp.info("Lock all joints except two arms...")
+        if tabletop:
+            self.head_initial = (self.all_motor_q[H2_JointIndex.kHeadPitch],
+                                 self.all_motor_q[H2_JointIndex.kHeadYaw])
+            self.head_target = self.head_initial
+            logger_mp.info("Tabletop: commanding arms and head only. WBC controls stance.")
+        else:
+            logger_mp.info("Lock all joints except two arms...")
 
         arm_indices = set(member.value for member in H2_JointArmIndex)
         for id in H2_JointIndex:
+            head = id in (H2_JointIndex.kHeadPitch, H2_JointIndex.kHeadYaw)
+            if tabletop and not head and id.value not in arm_indices:
+                continue
             self.msg.motor_cmd[id].mode = 1
-            if id.value in arm_indices:
+            if tabletop and head:
+                # Head gains from Unitree's H2 high-level arm SDK example.
+                self.msg.motor_cmd[id].kp = 30.0
+                self.msg.motor_cmd[id].kd = 1.0
+            elif id.value in arm_indices:
                 if self._Is_wrist_motor(id):
                     self.msg.motor_cmd[id].kp = self.kp_wrist
                     self.msg.motor_cmd[id].kd = self.kd_wrist
@@ -1485,7 +1501,7 @@ class H2_ArmController:
                 f"Motor {id.value} ({id.name}): kp={self.msg.motor_cmd[id].kp}, kd={self.msg.motor_cmd[id].kd}"
             )
             self.msg.motor_cmd[id].q = self.all_motor_q[id]
-        logger_mp.info("Lock OK!")
+        logger_mp.info("Joint commands initialized.")
 
         # Select the target before the first publish. Replay starts from measured joints.
         self.q_target = np.zeros(14) if start_at_home else self.get_current_dual_arm_q()
@@ -1529,6 +1545,10 @@ class H2_ArmController:
             with self.ctrl_lock:
                 arm_q_target = self.q_target
                 arm_tauff_target = self.tauff_target
+                if self.tabletop:
+                    pitch, yaw = self.head_target
+                    self.msg.motor_cmd[H2_JointIndex.kHeadPitch].q = pitch
+                    self.msg.motor_cmd[H2_JointIndex.kHeadYaw].q = yaw
 
             if self.simulation_mode:
                 cliped_arm_q_target = arm_q_target
@@ -1572,6 +1592,40 @@ class H2_ArmController:
     def get_current_dual_arm_dq(self):
         """Return current state dq of the left and right arm motors."""
         return np.array([self.lowstate_buffer.GetData().motor_state[id].dq for id in H2_JointArmIndex])
+
+    def head_positions(self):
+        """Measured and commanded [pitch, yaw] in radians."""
+        motors = self.lowstate_buffer.GetData().motor_state
+        measured = [motors[H2_JointIndex.kHeadPitch].q, motors[H2_JointIndex.kHeadYaw].q]
+        with self.ctrl_lock:
+            return measured, list(self.head_target)
+
+    def move_tabletop_head(self, pitch_deg=None, *, cancelled=None):
+        """Blend from the current command. No pitch means restore the startup pose."""
+        if not self.tabletop:
+            raise RuntimeError("Head control requires tabletop mode")
+        if pitch_deg is not None and not 0 <= pitch_deg <= 45:
+            raise ValueError("Tabletop pitch must be between 0 and 45 degrees down")
+        start = np.asarray(self.head_target)
+        goal = self.head_initial if pitch_deg is None else (np.deg2rad(pitch_deg), 0.0)
+        delta = np.asarray(goal) - start
+        # Smoothstep peaks at 1.5 times the mean speed. Limit it to 15 degrees/s.
+        duration = max(3.0, np.max(np.abs(delta)) / np.deg2rad(10))
+        steps = int(np.ceil(duration / 0.02))
+        for step in range(1, steps + 1):
+            if cancelled and cancelled():
+                return
+            if self._write_failed or not self.publish_thread.is_alive() or time.monotonic() - self._last_feedback > 0.5:
+                raise RuntimeError("H2 command or feedback lost during head movement")
+            t = step / steps
+            with self.ctrl_lock:
+                self.head_target = tuple(start + delta * (t * t * (3 - 2 * t)))
+            time.sleep(0.02)
+        measured, commanded = self.head_positions()
+        pitch, yaw = np.rad2deg(measured)
+        logger_mp.info(f"Measured head pitch {pitch:.1f} deg, yaw {yaw:.1f} deg.")
+        if not np.allclose(measured, commanded, atol=0.05):
+            logger_mp.warning("Head pose differs from target. Check the camera view and H2 firmware.")
 
     def release_motion_control(self):
         for weight in np.linspace(1, 0, num=101):

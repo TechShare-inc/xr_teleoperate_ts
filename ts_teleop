@@ -14,6 +14,8 @@ Usage: ./ts_teleop COMMAND
   setup thor             Prepare XR, cameras and certificates on JetPack.
   doctor thor            Initialize cameras after reboot and check Thor services.
   thor [XR OPTIONS]      Run cameras and XR with H2 motion mode. --ee sharpa skips the relay.
+  thor --tabletop [--head-pitch-deg 15]
+                         Keep WBC active and look down at the table (0 to 45 degrees).
   setup [--assets DIR] [--legacy-manus]
                          Download SDKs or use DIR and prepare the H2-Plus host.
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.

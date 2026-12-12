@@ -16,7 +16,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tabletop", [False, True])
+def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path, tabletop):
     for module in (
         "unitree_sdk2py.core.channel",
         "unitree_sdk2py.idl.std_msgs.msg.dds_",
@@ -59,6 +60,8 @@ def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
         ],
     )
 
+    if tabletop:
+        sys.argv.extend(["--tabletop", "--head-pitch-deg", "24"])
     switcher = sys.modules["teleop.utils.motion_switcher"].MotionSwitcher.return_value
     switcher.require_mode.return_value = "normal"
     ipc = sys.modules["teleop.utils.ipc"].IPC_Server
@@ -70,6 +73,7 @@ def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
 
     ipc.return_value.start.side_effect = start
     arm = sys.modules["teleop.robot_control.robot_arm"].H2_ArmController.return_value
+    arm.head_positions.return_value = ([0.39, -0.01], [0.419, 0.0])
     arm.get_current_dual_arm_q.return_value = np.arange(14)
     ik = sys.modules["teleop.robot_control.robot_arm_ik"].H2_ArmIK.return_value
     ik.solve_ik.return_value = (np.arange(14) + 1, np.zeros(14))
@@ -130,6 +134,13 @@ def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
         )
         assert len(info["joint_names"][f"{side}_arm"]) == 7
     (frame,) = episode["data"]
+    if tabletop:
+        assert info["tabletop"] == {"head_pitch_deg": 24, "head_yaw_deg": 0}
+        assert info["joint_names"]["head"] == ["head_pitch_joint", "head_yaw_joint"]
+        assert frame["states"]["head"]["qpos"] == [0.39, -0.01]
+        assert frame["actions"]["head"]["qpos"] == [0.419, 0.0]
+    else:
+        assert "head" not in frame["states"] and "tabletop" not in info
     assert frame["timestamp"] >= now
     assert frame["camera_timestamps"] == {"color_0": now, "color_1": now}
     assert frame["states"]["left_ee"]["qpos"] == [1] * 22

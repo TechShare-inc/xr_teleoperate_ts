@@ -46,7 +46,7 @@ def xr(monkeypatch):
         "right": ("tcp://host:5557", "sharpa-right"),
     }
 
-    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False, direct=False, debug=False):
+    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False, direct=False, debug=False, extra=()):
         def start():
             press = ipc.call_args.kwargs["on_press"]
             press("r")
@@ -70,7 +70,7 @@ def xr(monkeypatch):
             argv.extend(["--wave-remote", "--wave-host", "192.168.125.103"])
         if neutral:
             argv.append("--wave-neutral")
-        monkeypatch.setattr(sys, "argv", argv)
+        monkeypatch.setattr(sys, "argv", argv + list(extra))
         with pytest.raises(SystemExit) as result:
             runpy.run_path(str(script), run_name="__main__")
         if expect_arm:
@@ -270,7 +270,8 @@ def test_webrtc_recording_uses_three_jpegs_without_decoding(xr):
 
 @pytest.mark.parametrize("restart", [False, True])
 @pytest.mark.parametrize("direct", [False, True])
-def test_wave_keyboard_session(xr, restart, direct):
+@pytest.mark.parametrize("tabletop", [False, True])
+def test_wave_keyboard_session(xr, restart, direct, tabletop):
     from threading import Event
     from unittest.mock import call
 
@@ -304,25 +305,36 @@ def test_wave_keyboard_session(xr, restart, direct):
         if key == "space":
             press(key)  # keyboard auto-repeat
 
+    extra = ["--tabletop", "--head-pitch-deg", "22"] if tabletop else []
+    xr.arm.head_positions.return_value = ([0.38, 0.0], [0.384, 0.0])
+
+    def check_home():
+        homes = [call(release=False)]
+        if restart:
+            homes.append(call(release=False) if tabletop else call())
+        assert xr.arm.ctrl_dual_arm_go_home.call_args_list == homes
+        assert xr.arm.release_motion_control.call_count == int(tabletop or not restart)
+        moves = xr.arm.move_tabletop_head.call_args_list
+        assert [move.args for move in moves] == ([(22,), ()] if tabletop else [])
+
     if direct:
         local = sys.modules["teleop.robot_control.wave_session"].SharpaXRSession.return_value
         local.check.side_effect = tick
         local.recording_by_side.return_value = {
             side: ([0.1] * 22, [0.2] * 22) for side in ("left", "right")
         }
-        assert xr.run(record=True, keyboard=True, direct=True) == 0
+        assert xr.run(record=True, keyboard=True, direct=True, extra=extra) == 0
         assert local.start.call_count == 1 + restart
         assert local.set_paused.call_args_list == [call(True), call(False), call(True)]
         assert local.close.call_count == 2
         assert xr.writer.return_value.save_episode.call_count == 2 + restart
-        assert xr.arm.ctrl_dual_arm_go_home.call_args_list == (
-            [call(release=False), call()] if restart else [call(release=False)]
-        )
+        check_home()
         xr.controller.assert_not_called()
         return
     remote.tick.side_effect = tick
     remote.close.return_value = restart
-    assert xr.run(record=True, remote=True, keyboard=True) == 0
+    remote.started = restart
+    assert xr.run(record=True, remote=True, keyboard=True, extra=extra) == 0
     assert remote.start.call_count == 1 + restart
     assert remote.set_paused.call_args_list == [
         call(True, blend=False), call(False, blend=True), call(True, blend=False)
@@ -335,10 +347,7 @@ def test_wave_keyboard_session(xr, restart, direct):
         weights = weights[end:]
     assert not weights
     remote.standby.assert_called_once_with(neutral=False)
-    assert xr.arm.ctrl_dual_arm_go_home.call_args_list == (
-        [call(release=False), call()] if restart else [call(release=False)]
-    )
-    assert xr.arm.release_motion_control.call_count == int(not restart)
+    check_home()
     assert remote.record_start.call_count == remote.record_stop.call_count == 2 + restart
     assert xr.writer.return_value.save_episode.call_count == 2 + restart
     remote.close.assert_called_once_with(neutral=False)
@@ -436,3 +445,27 @@ def test_h2_cancel_fsm_wait_before_arms(xr):
     assert xr.run(False, direct=True, expect_arm=False) == 0
     switcher.wait_for_h2_arm_sdk.assert_called_once()
     xr.arm.ctrl_dual_arm_go_home.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [
+    ["--tabletop", "--debug"], ["--tabletop", "--locomotion"], ["--tabletop", "--sim"],
+    ["--head-pitch-deg", "10"], ["--tabletop", "--head-pitch-deg", "nan"],
+    ["--tabletop", "--head-pitch-deg", "-1"], ["--tabletop", "--head-pitch-deg", "46"],
+])
+def test_tabletop_invalid_options_before_control(xr, extra):
+    assert xr.run(False, expect_arm=False, extra=extra) == 2
+    xr.controller.assert_not_called()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_tabletop_start_and_shutdown(xr, failed):
+    events = []
+    remote = xr.controller.return_value
+    remote.started = True
+    remote.close.side_effect = lambda **kw: events.append("standby") or not failed
+    xr.arm.move_tabletop_head.side_effect = lambda pitch=None, **kw: events.append(pitch)
+    xr.arm.ctrl_dual_arm_go_home.side_effect = lambda release: events.append(("home", release)) or True
+    xr.arm.release_motion_control.side_effect = lambda: events.append("release")
+    xr.arm.close.side_effect = lambda: events.append("closed")
+    xr.run(False, remote=True, extra=["--tabletop"])
+    assert events == [15, "standby"] + ([] if failed else [("home", False), None]) + ["release", "closed"]

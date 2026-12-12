@@ -207,6 +207,10 @@ if __name__ == '__main__':
                       help="Use the active motion controller (default for physical H2)")
     mode.add_argument("--debug", dest="motion", action="store_false",
                       help="Use low-level commands only if the operator already selected debug mode")
+    parser.add_argument("--tabletop", action="store_true",
+                        help="Stationary H2 arm and hand teleoperation with a fixed downward head pose")
+    parser.add_argument("--head-pitch-deg", type=float,
+                        help="Tabletop pitch in degrees down from neutral (0 to 45, default 15)")
     parser.add_argument("--locomotion", action="store_true",
                         help="Enable H2 joystick locomotion with controller input and --motion")
     parser.add_argument('--headless', action='store_true', help='Enable headless mode (no display)')
@@ -226,6 +230,15 @@ if __name__ == '__main__':
     live_h2 = args.arm == "H2" and not args.sim
     if args.motion is None:
         args.motion = live_h2
+    if args.tabletop:
+        if not live_h2 or not args.motion or args.locomotion:
+            parser.error("--tabletop requires physical H2 --motion without --locomotion or --debug.")
+        if args.head_pitch_deg is None:
+            args.head_pitch_deg = 15.0
+        if not 0 <= args.head_pitch_deg <= 45:
+            parser.error("--head-pitch-deg must be between 0 and 45 degrees down.")
+    elif args.head_pitch_deg is not None:
+        parser.error("--head-pitch-deg requires --tabletop.")
     if args.locomotion and not (args.arm == "H2" and args.motion and args.input_mode == "controller"):
         parser.error("--locomotion requires H2 controller input in motion mode.")
     logger_mp.debug(f"args: {args}")
@@ -431,8 +444,13 @@ if __name__ == '__main__':
         elif args.arm == "H2":
             logger_mp.info("H2 arms moving to standby before XR tracking starts.")
             arm_ctrl = H2_ArmController(
-                motion_mode=args.motion, simulation_mode=args.sim, start_at_home=True
+                motion_mode=args.motion, simulation_mode=args.sim, start_at_home=True, tabletop=args.tabletop
             )
+            if args.tabletop:
+                logger_mp.info(f"Tabletop: moving head to {args.head_pitch_deg:g} degrees down, yaw centered.")
+                arm_ctrl.move_tabletop_head(args.head_pitch_deg, cancelled=lambda: STOP)
+                if STOP:
+                    raise KeyboardInterrupt
         elif args.arm == "R1_A5":
             arm_ik = R1_A5_ArmIK()
             arm_ctrl = R1_A5_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
@@ -515,6 +533,10 @@ if __name__ == '__main__':
             if wave_endpoints:
                 from teleop.utils.wave_recording import wave_metadata
                 metadata = wave_metadata(args)
+            if args.tabletop:
+                if metadata is None:
+                    metadata = {"robot": args.arm, "end_effector": args.ee, "qpos_unit": "rad"}
+                metadata["tabletop"] = {"head_pitch_deg": args.head_pitch_deg, "head_yaw_deg": 0.0}
             recorder = EpisodeWriter(task_dir = os.path.join(args.task_dir, args.task_name),
                                      task_goal = args.task_goal,
                                      task_desc = args.task_desc,
@@ -522,6 +544,8 @@ if __name__ == '__main__':
                                      frequency = args.frequency, 
                                      rerun_log = not args.headless,
                                      metadata = metadata)
+            if args.tabletop:
+                recorder.info["joint_names"]["head"] = ["head_pitch_joint", "head_yaw_joint"]
 
         record_keys = "[R]" if wave_keyboard else "[s]"
         phase = "standby"
@@ -593,7 +617,9 @@ if __name__ == '__main__':
                         if recorder is not None:
                             from teleop.utils.wave_recording import wave_metadata
                             active_sides = wave.hand_samples if direct_xr else (wave.side,)
-                            recorder.info.update(wave_metadata(args, sides=active_sides))
+                            hand_info = wave_metadata(args, sides=active_sides)
+                            recorder.info["joint_names"].update(hand_info.pop("joint_names"))
+                            recorder.info.update(hand_info)
                         wave.start()
                         if direct_xr:
                             wave.take_xr_event(tv_wrapper.tvuer.motion_data_ready_shared)
@@ -911,6 +937,10 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
+                    if args.tabletop:
+                        measured, commanded = arm_ctrl.head_positions()
+                        states["head"] = {"qpos": measured}
+                        actions["head"] = {"qpos": commanded}
                     if args.ee == "sharpa":
                         wave_stamps = {side: sample.stamps for side, sample in wave.hand_samples.items()}
                     elif local_manus:
@@ -947,6 +977,7 @@ if __name__ == '__main__':
             exit_status = 1
     finally:
         wave_stopped = False
+        remote_active = remote_wave is not None and remote_wave.started
         phase = "closing"
         if RECORD_RUNNING:
             save_recording(session_failure)
@@ -980,7 +1011,10 @@ if __name__ == '__main__':
         homed = False
         if arm_ctrl is not None and should_home:
             try:
-                homed = arm_ctrl.ctrl_dual_arm_go_home() is not False
+                if args.tabletop:
+                    homed = arm_ctrl.ctrl_dual_arm_go_home(release=False) is not False
+                else:
+                    homed = arm_ctrl.ctrl_dual_arm_go_home() is not False
                 if not homed:
                     logger_mp.error("H2 home position was not confirmed.")
                     exit_status = 1
@@ -988,7 +1022,15 @@ if __name__ == '__main__':
                 logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
                 exit_status = 1
         if args.arm == "H2" and arm_ctrl is not None:
-            if args.motion and not homed:
+            if (args.tabletop and STOP and session_failure is None and exit_status == 0
+                    and (not remote_active or wave_stopped)):
+                try:
+                    logger_mp.info("Tabletop: restoring the initial head pose before WBC handoff.")
+                    arm_ctrl.move_tabletop_head()
+                except Exception as exc:
+                    logger_mp.error(f"Failed to restore head pose: {exc}")
+                    exit_status = 1
+            if args.motion and (args.tabletop or not homed):
                 try:
                     arm_ctrl.release_motion_control()
                 except Exception as exc:

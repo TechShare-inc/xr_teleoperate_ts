@@ -62,6 +62,21 @@ Run Thor as your usual user. Enter the sudo password if prompted for the relay. 
 
 Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs.
 
+### Tabletop demonstrations with MANUS and Wave
+
+Prepare the H2-Plus in its normal standing mode with WBC active. Clear the arms and head before launch. On Thor run
+
+```bash
+./ts_teleop thor --tabletop --head-pitch-deg 15 --network-interface eth10 \
+  --headless --record --task-name manus_wave_demo
+```
+
+Start `./ts_teleop wave` on the Host PC when the relay is listening. The default XR controllers track the arms and MANUS controls the fingers. The WBC manages stance. Tabletop sends no walking, leg or waist targets and rejects `--debug` and `--locomotion`.
+
+**The arms and head move during startup, before Space.** Head yaw centers and pitch moves down from neutral to the requested angle (default 15°, range 0–45°). Check the measured angles in the terminal and confirm the table view in VR before starting. To adjust the angle, exit with **Q** and relaunch with a different pitch. **Space** to pause and **H** to return the arms home both keep the table view. On normal **Q** exit XR requests the original head pose before releasing control to the WBC.
+
+Recordings include measured `states.head.qpos` and commanded `actions.head.qpos` in [pitch, yaw] order in radians. The requested angle is in `info.tabletop.head_pitch_deg`. Replay continues to use only the arm and hand actions.
+
 ### Direct XR on Thor without a Host PC
 
 Complete [direct Wave SDK setup](README.md#direct-xr-control-of-sharpa-on-h2) once. For this mode, skip the two-machine launch above. The arms move to standby at launch. Choose one command.

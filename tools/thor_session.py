@@ -235,7 +235,7 @@ def main(args):
         report(
             "Usage: ./ts_teleop thor [XR OPTIONS]\nRun cameras and XR. Direct --ee sharpa skips the relay. Q closes XR and leaves cameras streaming. Use ./ts_teleop camera stop when finished."
         )
-        report("Example: ./ts_teleop thor --record --task-name demo")
+        report("Tabletop example: ./ts_teleop thor --tabletop --head-pitch-deg 15 --record --task-name demo")
         report("For all forwarded options run ./ts_teleop xr --help.")
         return 0
     if not sys.stdin.isatty():
