@@ -272,7 +272,10 @@ if __name__ == '__main__':
             arm_ctrl = H1_ArmController(simulation_mode=args.sim)
         elif args.arm == "H2":
             arm_ik = H2_ArmIK()
-            arm_ctrl = H2_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
+            logger_mp.info("H2 arms moving to standby before XR tracking starts.")
+            arm_ctrl = H2_ArmController(
+                motion_mode=args.motion, simulation_mode=args.sim, start_at_home=True
+            )
         elif args.arm == "R1_A5":
             arm_ik = R1_A5_ArmIK()
             arm_ctrl = R1_A5_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
@@ -671,18 +674,21 @@ if __name__ == '__main__':
         if args.ee == "sharpa_wave":
             exit_status = 1
     finally:
+        wave_stopped = False
         if remote_wave is not None:
             if RECORD_RUNNING:
                 save_recording(session_failure)
             try:
-                remote_wave.close()
+                wave_stopped = remote_wave.close()
             except Exception as exc:
                 logger_mp.error(f"Wave shutdown failed: {exc}")
                 exit_status = 1
         for reader in wave_telemetry.values():
             reader.close()
-        # A remote Wave can be active even if the first subscriber failed to open.
-        if args.ee != "sharpa_wave":
+        # Only a normal remote stop can confirm that both Wave hands paused.
+        if args.ee != "sharpa_wave" or (
+            args.arm == "H2" and STOP and session_failure is None and wave_stopped
+        ):
             try:
                 arm_ctrl.ctrl_dual_arm_go_home()
             except Exception as e:

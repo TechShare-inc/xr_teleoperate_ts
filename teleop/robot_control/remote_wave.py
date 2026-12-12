@@ -163,11 +163,15 @@ class RemoteWaveController:
     def record_stop(self):
         self._call("record", episode=None)
 
-    def close(self):
+    def close(self) -> bool:
+        """Return true only after the host confirms standby for a started session."""
         if self.socket.closed:
-            return
+            return False
         try:
-            if self.started:
-                self._call("stop", timeout=4)
+            if not self.started:
+                return False
+            if self._call("stop", timeout=4).get("mode") != "standby":
+                raise RuntimeError("Wave host did not confirm standby")
+            return True
         finally:
             self.socket.close()

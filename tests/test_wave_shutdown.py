@@ -37,6 +37,7 @@ def xr(monkeypatch):
     data.right_ctrl_aButton = True  # Stop after one frame.
 
     controller = sys.modules["teleop.robot_control.remote_wave"].RemoteWaveController
+    controller.return_value.close.return_value = True
     controller.return_value.endpoints = {
         "left": ("tcp://host:5556", "sharpa"),
         "right": ("tcp://host:5557", "sharpa-right"),
@@ -62,9 +63,11 @@ def xr(monkeypatch):
             runpy.run_path(str(script), run_name="__main__")
         if expect_arm:
             arm.assert_called_once()
+            assert arm.call_args.kwargs["start_at_home"] is True
         else:
             arm.assert_not_called()
-        arm.return_value.ctrl_dual_arm_go_home.assert_not_called()
+        if not remote:
+            arm.return_value.ctrl_dual_arm_go_home.assert_not_called()
         return result.value.code
 
     return SimpleNamespace(run=run, telemetry=telemetry, writer=writer, camera=camera,
@@ -131,7 +134,11 @@ def test_episode_creation_failure_keeps_arm_control(xr):
 
 def test_remote_start_without_recording(xr):
     remote = xr.controller.return_value
+    events = []
+    remote.close.side_effect = lambda: events.append("standby") or True
+    xr.arm.ctrl_dual_arm_go_home.side_effect = lambda: events.append("home")
     assert xr.run(record=False, remote=True) == 0
+    assert events == ["standby", "home"]
     xr.controller.assert_called_once()
     assert xr.controller.call_args.kwargs["host"] == "192.168.125.103"
     assert [c[0] for c in remote.method_calls] == ["tick", "start", "tick", "close"]
@@ -143,7 +150,21 @@ def test_remote_heartbeat_failure_stops_xr(xr):
     remote.tick.side_effect = [None, RuntimeError("host unavailable")]
     assert xr.run(record=False, remote=True) == 1
     xr.arm.ctrl_dual_arm.assert_not_called()
+    xr.arm.ctrl_dual_arm_go_home.assert_not_called()
     remote.close.assert_called_once()
+
+
+def test_unconfirmed_wave_stop_skips_homing(xr):
+    xr.controller.return_value.close.side_effect = RuntimeError("no standby ack")
+    assert xr.run(record=False, remote=True) == 1
+    xr.arm.ctrl_dual_arm_go_home.assert_not_called()
+
+
+def test_normal_q_stops_wave_then_homes(xr):
+    xr.data.right_ctrl_aButton = False
+    xr.arm.ctrl_dual_arm.side_effect = lambda *_: xr.ipc.call_args.kwargs["on_press"]("q")
+    assert xr.run(record=False, remote=True) == 0
+    xr.arm.ctrl_dual_arm_go_home.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", [None, "record_start", "record_stop"])

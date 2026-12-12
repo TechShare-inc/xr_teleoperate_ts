@@ -57,7 +57,7 @@ def test_remote_session(tmp_path, monkeypatch):
                 with pytest.raises(RuntimeError, match="another XR"):
                     remote_wave.RemoteWaveController(local)
                 client.record_stop()
-                client.close()
+                assert client.close() is True
                 assert all(node.paused for node in nodes.values())
             finally:
                 telemetry.close()

@@ -47,6 +47,8 @@ Expect both hands to report valid. Keep the directory in place. Recalibrate when
 
 Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connects to the same router at `192.168.125.163`. Keep both clocks synchronized for recording. Run each command in its own terminal. On Thor, start in `xr_teleoperate_ts/`. The launcher selects both Python environments automatically. On the Host PC, start in `ts-wave-host/` or the checkout root.
 
+**Launching XR moves the H2 arms to standby immediately, before you press r.** Clear the workspace and have the robot stop control within reach before starting XR.
+
 | Where | Command | Wait for |
 |---|---|---|
 | Thor | `sudo ./ts_teleop relay` | Listening for a Host PC |
@@ -54,9 +56,9 @@ Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connect
 | Thor | `./ts_teleop camera` | Head and both wrists ready |
 | Thor | `./ts_teleop xr --record --task-name demo` | XR start prompt |
 
-Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs. Clear the work area and have the robot stop control within reach.
+Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs.
 
-In the **Thor XR terminal**, press **r** to start motion, **s** to start recording, **s** again to save, and **q** to exit to standby. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay.
+In the **Thor XR terminal**, press **r** to start tracking, **s** to start recording, **s** again to save, and **q** to stop. On normal exit, the arms return home once both Wave hands confirm standby. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay.
 
 ## If startup fails
 

@@ -1416,9 +1416,8 @@ class H1_JointIndex(IntEnum):
     kLeftElbow = 19
 
 class H2_ArmController:
-    def __init__(self, motion_mode=False, simulation_mode=False):
+    def __init__(self, motion_mode=False, simulation_mode=False, *, start_at_home=False):
         logger_mp.info("Initialize H2_ArmController...")
-        self.q_target = np.zeros(14)
         self.tauff_target = np.zeros(14)
         self.motion_mode = motion_mode
         self.simulation_mode = simulation_mode
@@ -1485,8 +1484,8 @@ class H2_ArmController:
             self.msg.motor_cmd[id].q = self.all_motor_q[id]
         logger_mp.info("Lock OK!")
 
-        # Hold the measured pose until the first XR or replay command arrives.
-        self.q_target = self.get_current_dual_arm_q()
+        # Select the target before the first publish. Replay starts from measured joints.
+        self.q_target = np.zeros(14) if start_at_home else self.get_current_dual_arm_q()
 
         # initialize publish thread
         self.publish_thread = threading.Thread(target=self._ctrl_motor_state)
@@ -1576,6 +1575,7 @@ class H2_ArmController:
         current_attempts = 0
         with self.ctrl_lock:
             self.q_target = np.zeros(14)
+            self.tauff_target = np.zeros(14)
         tolerance = 0.05
         while current_attempts < max_attempts:
             current_q = self.get_current_dual_arm_q()

@@ -30,7 +30,7 @@ Usage: ./ts_teleop COMMAND
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start the TeleImager camera service on Thor.
   xr [--host IP] [--record] [XR OPTIONS]
-                         Control both hands from Thor. Discovers the host by default.
+                         Move H2 arms to standby on launch. Press r to start tracking.
   replay EPISODE [OPTIONS]
                          Replay a recorded episode from Thor.
 
