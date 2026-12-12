@@ -87,7 +87,8 @@ class SharpaControlNode(PubSubDeviceNode):
         self._replaying = False
         self._active = False
         self._paused = False
-        self.hold_position = False
+        self.tracking_weight = None
+        self._held_target = None
         self.neutral_phase = None
         self.neutral_reached = False
         self.pause_count = 0
@@ -134,7 +135,8 @@ class SharpaControlNode(PubSubDeviceNode):
         return self._paused and self.interface.stop_acknowledged and not self.fault
 
     def _invalidate(self, *, shutdown: bool = False) -> None:
-        self.hold_position = False
+        self.tracking_weight = None
+        self._held_target = None
         self.neutral_phase = None
         self.neutral_reached = False
         self._active = self._paused = False
@@ -194,9 +196,9 @@ class SharpaControlNode(PubSubDeviceNode):
     def on_start(self) -> None:
         if self.fault or self.interface.fault:
             raise RuntimeError("fault requires explicit STANDBY before START")
-        neutral = self.neutral_phase
+        neutral, weight = self.neutral_phase, self.tracking_weight
         self._invalidate()
-        self.neutral_phase = neutral
+        self.neutral_phase, self.tracking_weight = neutral, weight
         # Latch the input source for this run. Reset the optimizer only when
         # entering live mode so PAUSE and replay never wait for a worker restart.
         self._replaying = self.replay_target is not None
@@ -462,8 +464,18 @@ class SharpaControlNode(PubSubDeviceNode):
                 self._write_target(np.zeros(22), deadline)
                 return
             # Keep live input deadlines and fault handling active while paused.
-            target = self.interface.accepted_command if self.hold_position else result.q
-            self._write_target(target, deadline)
+            weight = self.tracking_weight
+            if weight is None or weight == 1.0:
+                target = result.q
+                self._held_target = None
+            else:
+                if weight == 0.0 or self._held_target is None:
+                    self._held_target = self.interface.accepted_command
+                target = self._held_target + weight * (result.q - self._held_target)
+            accepted = self._write_target(target, deadline)
+            # Wait for the velocity limiter to catch up before allowing recording.
+            if weight == 1.0 and np.array_equal(accepted, target):
+                self.tracking_weight = None
             self._samples["sdk_ack_age"].append(self._clock() - result.submitted_at)
             source_stamp = self._frame_stamps.pop(result.frame_index, None)
             if source_stamp is not None:
@@ -498,6 +510,7 @@ class SharpaControlNode(PubSubDeviceNode):
             self.neutral_reached = not np.any(accepted)
         else:
             self._active = True
+        return accepted
 
     def _poll_once(self, timeout_ms: int) -> None:
         # The core's fixed 5 ms control poll otherwise rounds a 120 Hz pipeline

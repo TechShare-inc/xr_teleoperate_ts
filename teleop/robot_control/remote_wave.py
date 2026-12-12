@@ -90,7 +90,7 @@ class RemoteWaveController:
             hello = self._call("hello", timeout=3)
             self.start_timeout = hello["start_timeout"]
             self.supports_neutral = hello.get("neutral", False)
-            self.supports_hold = hello.get("hold", False)
+            self.supports_blend = hello.get("blend", False)
             self.endpoints = {
                 side: (f"tcp://{host}:{port}", node)
                 for side, (port, node) in hello["streams"].items()
@@ -114,6 +114,7 @@ class RemoteWaveController:
         self.received = time.monotonic()
         if "error" in result:
             raise RuntimeError(result["error"])
+        self.mode = result.get("mode")
         return result
 
     def _call(self, cmd, timeout=1, **fields):
@@ -138,10 +139,12 @@ class RemoteWaveController:
             time.sleep(0.05)
             result = self._call("tick")
 
-    def start(self, cancelled=None, *, neutral=False):
+    def start(self, cancelled=None, *, neutral=False, blend=False):
         if neutral and not self.supports_neutral:
             raise RuntimeError("Update the Host PC Wave service for --wave-neutral")
-        self._begin("start", cancelled, neutral=neutral)
+        if blend and not self.supports_blend:
+            raise RuntimeError("Update the Host PC Wave service for smooth tracking")
+        self._begin("start", cancelled, neutral=neutral, blend=blend)
 
     def replay_start(self, left, right):
         self._begin("replay", left=list(left), right=list(right))
@@ -167,10 +170,16 @@ class RemoteWaveController:
     def record_stop(self):
         self._call("record", episode=None)
 
-    def set_paused(self, paused):
+    def set_paused(self, paused, *, blend=False):
         expected = "paused" if paused else "tracking"
-        if self._call("pause" if paused else "resume").get("mode") != expected:
+        if not paused and blend:
+            expected = "syncing"
+        if self._call("pause" if paused else "resume", blend=blend).get("mode") != expected:
             raise RuntimeError(f"Wave host did not confirm {expected}")
+
+    def blend(self, weight):
+        """Send XR progress without blocking the arm loop on a round trip."""
+        self._send("blend", weight=weight)
 
     def standby(self, *, neutral=False) -> bool:
         """Stop both hands, retaining the connection for another live start."""

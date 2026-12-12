@@ -70,6 +70,8 @@ Update both machines and restart the Host PC Wave service before using the new c
 | **Q** | Save any active episode, return to standby and close XR. The Host PC service, cameras and relay stay running. |
 | **?** | Show controls, tracking state and recording status. |
 
+On startup and resume, XR waits for a new headset motion event and blends the held pose toward live targets. The default is one second. Append `--blend-seconds 2` to the Thor XR command for a slower transition. Joint velocity limits can extend it. Wait for **Tracking active** before pressing **R**. **H** and **Q** remain available during synchronization. During homing, **Q** exits after the return completes.
+
 Pause keeps the motors enabled. Match your pose to the robot before resuming. **H** and **Q** can move the arms and release a grasp. The arms return home only after both hands confirm standby. A lost session or unconfirmed stop skips the return.
 
 Wait for the saved frame count and file path before starting another episode. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay. IPC clients retain their existing start, recording toggle and stop commands.

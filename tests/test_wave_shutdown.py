@@ -56,6 +56,7 @@ def xr(monkeypatch):
         argv = [str(script), "--arm", "H2", "--ee", "sharpa_wave", "--motion", "--ipc"]
         if keyboard:
             argv.remove("--ipc")
+            argv.extend(["--blend-seconds", "0.02"])
         if record:
             argv.append("--record")
             if not remote:
@@ -270,19 +271,38 @@ def test_wave_keyboard_session(xr, restart):
     remote = xr.controller.return_value
     xr.data.right_ctrl_aButton = False
     xr.telemetry.return_value.recording_positions.return_value = ([0.1] * 22, [0.2] * 22)
+    xr.arm.tauff_target = np.zeros(14)
+    xr.arm.arm_velocity_limit = 30.0
+    remote.mode = "tracking"
     listener = sys.modules["sshkeyboard"].listen_keyboard
     listener.side_effect = lambda **kwargs: ready.set()
 
     def tick():
         assert ready.wait(1)
         press = listener.call_args.kwargs["on_press"]
-        press(next(keys))
+        release = listener.call_args.kwargs["on_release"]
+        if press.__globals__["phase"] in ("starting", "resuming"):
+            press("r")
+            press("space")
+            return
+        if press.__globals__["phase"] == "paused":
+            press("space")  # Still held from the previous tracking frame.
+            assert press.__globals__["transition"] is None
+        key = next(keys)
+        if key == "space":
+            release(key)
+        press(key)
+        if key == "space":
+            press(key)  # keyboard auto-repeat
 
     remote.tick.side_effect = tick
     remote.close.return_value = restart
     assert xr.run(record=True, remote=True, keyboard=True) == 0
     assert remote.start.call_count == 1 + restart
-    assert remote.set_paused.call_args_list == [call(True), call(False), call(True)]
+    assert remote.set_paused.call_args_list == [
+        call(True, blend=False), call(False, blend=True), call(True, blend=False)
+    ]
+    assert [c.args[0] for c in remote.blend.call_args_list] == [0.0, 1.0] * (2 + restart)
     remote.standby.assert_called_once_with(neutral=False)
     assert xr.arm.ctrl_dual_arm_go_home.call_args_list == (
         [call(release=False), call()] if restart else [call(release=False)]
@@ -291,3 +311,42 @@ def test_wave_keyboard_session(xr, restart):
     assert remote.record_start.call_count == remote.record_stop.call_count == 2 + restart
     assert xr.writer.return_value.save_episode.call_count == 2 + restart
     remote.close.assert_called_once_with(neutral=False)
+
+
+def test_home_while_waiting_for_motion_and_quit_during_return(xr):
+    from threading import Event
+
+    ready = Event()
+    remote = xr.controller.return_value
+    remote.close.return_value = False
+    xr.data.motion_data_ready = False
+    xr.data.right_ctrl_aButton = False
+    listener = sys.modules["sshkeyboard"].listen_keyboard
+    listener.side_effect = lambda **kwargs: ready.set()
+    keys = iter(["space", "r", "h"])
+
+    def tick():
+        assert ready.wait(1)
+        listener.call_args.kwargs["on_press"](next(keys))
+
+    def home(*, release):
+        assert not release
+        press = listener.call_args.kwargs["on_press"]
+        listener.call_args.kwargs["on_release"]("space")
+        for key in ("space", "r", "h"):
+            press(key)
+        state = press.__globals__
+        assert state["transition"] is None and not state["RECORD_TOGGLE"]
+        press("q")
+        remote.close.assert_not_called()
+        return True
+
+    xr.arm.ctrl_dual_arm_go_home.side_effect = home
+    remote.tick.side_effect = tick
+    assert xr.run(record=True, remote=True, keyboard=True) == 0
+    xr.arm.ctrl_dual_arm.assert_not_called()
+    remote.record_start.assert_not_called()
+    remote.blend.assert_not_called()
+    remote.standby.assert_called_once_with(neutral=False)
+    xr.arm.ctrl_dual_arm_go_home.assert_called_once_with(release=False)
+    remote.close.assert_called_once()

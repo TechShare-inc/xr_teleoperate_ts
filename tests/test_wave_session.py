@@ -117,12 +117,15 @@ def mock_wave_node(monkeypatch):
     return node, clock, receiver, publisher
 
 
-def test_wave_target_uses_remaining_source_lifetime(mock_wave_node, monkeypatch):
+@pytest.mark.parametrize("weight", [None, 0.0, 0.25, 1.0])
+def test_wave_target_uses_remaining_source_lifetime(mock_wave_node, monkeypatch, weight):
     from dexim.sharpa.node import node as node_module
     from dexim.sharpa.node.retargeter import RetargetingResult
 
     node, clock, receiver, publisher = mock_wave_node
     node._source_floor = 99.0
+    node.interface.accepted_command = np.ones(22)
+    node.tracking_weight = weight
     monkeypatch.setattr(node_module, "normalize_hand_state", Mock(return_value=np.zeros((25, 7))))
     receiver.receive.return_value = HandState(42, "left", 99.61, [])
     node.retargeter.poll.return_value = RetargetingResult(
@@ -136,6 +139,10 @@ def test_wave_target_uses_remaining_source_lifetime(mock_wave_node, monkeypatch)
     assert node.fault is None
     assert node.retargeter.submit.call_args.kwargs["deadline"] == pytest.approx(100.01)
     assert node.interface.write.call_args.kwargs["deadline"] == pytest.approx(100.01)
+    expected = 0.0 if weight is None else 1.0 - weight
+    np.testing.assert_allclose(node.interface.write.call_args.args[0].q, expected)
+    # The mock still acknowledges the old target, so a limited step stays pending.
+    assert node.tracking_weight == weight
     publisher.publish_action.assert_called_once()
 
     receiver.receive.return_value = None

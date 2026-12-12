@@ -96,6 +96,9 @@ class Session:
         if now - self.last_seen > TIMEOUT:
             print("XR heartbeat lost", flush=True)
             self.stop()
+        elif self.mode == "syncing":
+            if all(n.tracking_weight is None for n in self.nodes.values()):
+                self.mode = "tracking"
         elif self.mode == "starting":
             if self.open_hands and all(n.neutral_reached for n in self.nodes.values()):
                 for node in self.nodes.values():
@@ -116,6 +119,7 @@ class Session:
                 "start_timeout": self.start_timeout,
                 "neutral": True,
                 "hold": True,
+                "blend": True,
             }
         if cmd in ("start", "replay"):
             if self.owner is not None:
@@ -124,10 +128,14 @@ class Session:
             self.open_hands = cmd == "start" and request.get("neutral") is True
             if self.open_hands:
                 self.request_neutral("start")
+            blend = cmd == "start" and request.get("blend") is True
             for side, node in self.nodes.items():
+                node.tracking_weight = 0.0 if blend else None
                 node.replay_target = targets.get(side)
             self.owner = peer
             self.requested = "tracking" if cmd == "start" else "replay"
+            if blend:
+                self.requested = "syncing"
             self.mode = "starting"
             self.deadline = time.monotonic() + self.start_timeout
             self.control.send_multipart([b"control", b"START"])
@@ -136,7 +144,7 @@ class Session:
                 try:
                     if (
                         self.open_hands
-                        and self.mode in ("tracking", "paused")
+                        and self.mode in ("tracking", "paused", "syncing")
                         and request.get("neutral") is True
                     ):
                         self.request_neutral("stop")
@@ -153,9 +161,17 @@ class Session:
         elif (cmd, self.mode) in (("pause", "tracking"), ("resume", "paused")):
             if self.episode is not None:
                 raise ValueError("Stop recording before pausing Wave tracking")
-            for node in self.nodes.values():
-                node.hold_position = cmd == "pause"
             self.mode = "paused" if cmd == "pause" else "tracking"
+            if cmd == "resume" and request.get("blend") is True:
+                self.mode = "syncing"
+            for node in self.nodes.values():
+                node.tracking_weight = None if self.mode == "tracking" else 0.0
+        elif cmd == "blend" and self.mode == "syncing":
+            weight = request.get("weight")
+            if type(weight) not in (float, int) or not 0 <= weight <= 1:
+                raise ValueError("Invalid tracking weight")
+            for node in self.nodes.values():
+                node.tracking_weight = weight
         elif cmd == "target" and self.mode == "replay":
             for side, q in _targets(request).items():
                 self.nodes[side].replay_target = q

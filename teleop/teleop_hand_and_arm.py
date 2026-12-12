@@ -34,6 +34,21 @@ START = STOP = READY = False
 RECORD_RUNNING = RECORD_TOGGLE = False
 phase = "initializing"
 transition = None
+space_down = False
+
+
+def on_release(key):
+    global space_down
+    if key in ("space", " "):
+        space_down = False
+
+
+def prepare_blend():
+    # TeleVuer retains the first motion event indefinitely. Require a new one.
+    signal = tv_wrapper.tvuer.motion_data_ready_shared
+    with signal.get_lock():
+        signal.value = False
+    logger_mp.info(f"{phase.upper()} | Waiting for fresh VR motion. [H] standby, [Q] exit")
 
 
 def show_controls():
@@ -59,8 +74,12 @@ def show_controls():
 
 
 def on_press(key):
-    global STOP, START, RECORD_TOGGLE, transition
+    global STOP, START, RECORD_TOGGLE, transition, space_down
     key = key.lower()
+    if wave_keyboard and key in ("space", " "):
+        if space_down:
+            return
+        space_down = True
     if key == "q":
         START = False
         STOP = True
@@ -75,6 +94,8 @@ def on_press(key):
             RECORD_TOGGLE = True
     elif key == "?":
         show_controls()
+    elif key == "h" and phase in ("starting", "resuming", "tracking", "paused"):
+        transition = "home"
     elif transition or phase not in ("standby", "tracking", "paused"):
         return
     elif key in ("space", " "):
@@ -82,8 +103,6 @@ def on_press(key):
             START = True
         else:
             transition = "pause" if phase == "tracking" else "resume"
-    elif key == "h" and phase != "standby":
-        transition = "home"
     elif key == "r":
         if not args.record:
             logger_mp.info("Recording disabled. Launch with --record to enable.")
@@ -164,6 +183,8 @@ if __name__ == '__main__':
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
     parser.add_argument('--wave-remote', action='store_true', help='Start and stop the Wave host from XR')
+    parser.add_argument('--blend-seconds', type=float, default=1.0,
+                        help='H2 Wave keyboard startup and resume blend duration (default 1 s)')
     parser.add_argument('--wave-neutral', action='store_true',
                         help='Command open hands on live start and normal exit')
     parser.add_argument('--wave-host', help='Wave Host PC IP (default: auto-discover)')
@@ -230,6 +251,9 @@ if __name__ == '__main__':
     wave_keyboard = args.arm == "H2" and args.wave_remote and not args.ipc
     session_failure = None
     remote_wave = None
+    if wave_keyboard and not (math.isfinite(args.blend_seconds) and args.blend_seconds > 0):
+        parser.error("--blend-seconds must be finite and positive.")
+    blend = None
     returned_home = False
     recording_started = 0.0
     recorder = None
@@ -248,9 +272,11 @@ if __name__ == '__main__':
             ipc_server.start()
         # sshkeyboard communication mode
         else:
-            listen_keyboard_thread = threading.Thread(target=listen_keyboard, 
-                                                      kwargs={"on_press": on_press, "until": None, "sequential": False,}, 
-                                                      daemon=True)
+            listen_keyboard_thread = threading.Thread(
+                target=listen_keyboard, daemon=True,
+                kwargs={"on_press": on_press, "on_release": on_release,
+                        "until": None, "sequential": wave_keyboard},
+            )
             listen_keyboard_thread.start()
 
         # image client
@@ -278,8 +304,8 @@ if __name__ == '__main__':
         if args.wave_remote:
             from teleop.robot_control.remote_wave import RemoteWaveController
             remote_wave = RemoteWaveController(host=args.wave_host, cancelled=lambda: STOP)
-            if wave_keyboard and not remote_wave.supports_hold:
-                raise RuntimeError("Update and restart the Host PC Wave service for Space pause.")
+            if wave_keyboard and not remote_wave.supports_blend:
+                raise RuntimeError("Update and restart the Host PC Wave service for smooth tracking.")
             if args.record:
                 wave_endpoints = remote_wave.endpoints
                 args.wave_endpoint, args.wave_node_id = wave_endpoints["left"]
@@ -431,7 +457,8 @@ if __name__ == '__main__':
         while not STOP:
             if transition:
                 action = transition
-                phase = "transition"
+                phase = "returning home" if action == "home" else "transition"
+                blend = None
                 transition = None
                 RECORD_TOGGLE = False
                 if RECORD_RUNNING:
@@ -454,11 +481,16 @@ if __name__ == '__main__':
                     paused = action == "pause"
                     if paused:
                         arm_ctrl.hold_current_pose()
-                    remote_wave.set_paused(paused)
-                    phase = "paused" if paused else "tracking"
-                    logger_mp.info("Paused. Holding pose. [Space] resume, [H] standby."
-                                   if paused else "Tracking resumed.")
+                    remote_wave.set_paused(paused, blend=not paused)
+                    if paused:
+                        phase = "paused"
+                        logger_mp.info("Paused. Holding pose. [Space] resume, [H] standby.")
+                    else:
+                        phase = "resuming"
+                        prepare_blend()
 
+            if STOP:
+                break
             if phase in ("standby", "paused"):
                 if remote_wave is not None:
                     remote_wave.tick()
@@ -468,13 +500,17 @@ if __name__ == '__main__':
                     returned_home = False
                     phase = "starting"
                     if remote_wave is not None:
-                        remote_wave.start(cancelled=lambda: STOP, neutral=args.wave_neutral)
-                    if STOP:
-                        break
-                    phase = "tracking"
-                    logger_mp.info("Tracking started.")
-                    if args.record:
-                        logger_mp.info(f"Press {record_keys} to start recording.")
+                        remote_wave.start(cancelled=lambda: STOP or transition == "home",
+                                          neutral=args.wave_neutral, blend=wave_keyboard)
+                    if STOP or transition:
+                        continue
+                    if wave_keyboard:
+                        prepare_blend()
+                    else:
+                        phase = "tracking"
+                        logger_mp.info("Tracking started.")
+                        if args.record:
+                            logger_mp.info(f"Press {record_keys} to start recording.")
                 else:
                     if phase == "paused" and args.motion and args.input_mode == "controller":
                         controls = tv_wrapper.get_tele_data()
@@ -605,9 +641,18 @@ if __name__ == '__main__':
                 if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
                     loco_wrapper.Damp()
                 # https://github.com/unitreerobotics/xr_teleoperate/issues/135, control, limit velocity to within 0.3
-                loco_wrapper.Move(-tele_data.left_ctrl_thumbstickValue[1] * 0.3,
-                                  -tele_data.left_ctrl_thumbstickValue[0] * 0.3,
-                                  -tele_data.right_ctrl_thumbstickValue[0]* 0.3)
+                if phase == "tracking":
+                    loco_wrapper.Move(-tele_data.left_ctrl_thumbstickValue[1] * 0.3,
+                                      -tele_data.left_ctrl_thumbstickValue[0] * 0.3,
+                                      -tele_data.right_ctrl_thumbstickValue[0] * 0.3)
+
+            if phase in ("starting", "resuming") and blend is None:
+                if not tele_data.motion_data_ready:
+                    time.sleep(1 / args.frequency)
+                    continue
+                from teleop.robot_control.tracking_blend import TrackingBlend
+                blend = TrackingBlend(arm_ctrl, args.blend_seconds, args.frequency)
+                logger_mp.info(f"{phase.upper()} | Synchronizing arms and hands.")
 
             # get current robot state data.
             frame_timestamp = time.time()
@@ -621,6 +666,17 @@ if __name__ == '__main__':
             logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
             if wave_keyboard and (STOP or transition):
                 continue
+            if blend is not None:
+                advancing = blend.weight < 1.0
+                sol_q, sol_tauff = blend.step(time.monotonic(), sol_q, sol_tauff)
+                if advancing:
+                    remote_wave.blend(blend.weight)
+                if blend.caught_up and remote_wave.mode == "tracking":
+                    blend = None
+                    phase = "tracking"
+                    logger_mp.info("Tracking active.")
+                    if args.record:
+                        logger_mp.info("[R] start recording")
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data

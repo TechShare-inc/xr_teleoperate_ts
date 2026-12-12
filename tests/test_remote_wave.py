@@ -47,7 +47,24 @@ def test_remote_session(tmp_path, monkeypatch):
                     time.sleep(0.01)
                 for node in nodes.values():
                     node.interface._backend.q.fill(0.25)
-                client.start(neutral=True)
+                def finish_blend():
+                    assert client.mode == "syncing"
+                    with pytest.raises(RuntimeError, match="unavailable"):
+                        client.record_start("too_early")
+                    client.blend(0.5)
+                    client._call("tick")
+                    assert all(n.tracking_weight == 0.5 for n in nodes.values())
+                    client.blend(1.0)
+                    deadline = time.monotonic() + 2
+                    while client.mode != "tracking":
+                        assert time.monotonic() < deadline
+                        client.tick()
+                        time.sleep(0.01)
+                    assert all(n.tracking_weight is None for n in nodes.values())
+
+                client.start(neutral=True, blend=True)
+                assert all(n.tracking_weight == 0 for n in nodes.values())
+                finish_blend()
                 assert all(node.neutral_reached for node in nodes.values())
                 assert all(node.active for node in nodes.values())
                 client.record_start("episode_0001")
@@ -61,12 +78,12 @@ def test_remote_session(tmp_path, monkeypatch):
                     remote_wave.RemoteWaveController(local)
                 client.record_stop()
                 client.set_paused(True)
-                assert all(n.hold_position for n in nodes.values())
-                client.set_paused(False)
-                assert not any(n.hold_position for n in nodes.values())
+                assert all(n.tracking_weight == 0 for n in nodes.values())
+                client.set_paused(False, blend=True)
+                finish_blend()
                 client.set_paused(True)
                 assert client.standby(neutral=True)
-                assert all(n.paused and not n.hold_position for n in nodes.values())
+                assert all(n.paused and n.tracking_weight is None for n in nodes.values())
                 client.start(neutral=True)
                 assert client.close(neutral=True) is True
                 assert all(not node.interface._backend.q.any() for node in nodes.values())
