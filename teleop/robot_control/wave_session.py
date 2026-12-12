@@ -3,6 +3,8 @@
 import json
 import math
 import os
+import platform
+import shutil
 import signal
 import socket
 import subprocess
@@ -173,6 +175,12 @@ class SharpaXRSession(WaveSession):
         if env.get("LD_LIBRARY_PATH"):
             libraries += os.pathsep + env["LD_LIBRARY_PATH"]
         env["LD_LIBRARY_PATH"] = libraries
+        if not simulation and platform.machine() == "aarch64":
+            executable = Path(shutil.which(python) or python).absolute()
+            compat = str(executable.parent.parent / "lib/libstdc++fs-wave.so")
+            preload = env.get("LD_PRELOAD", "")
+            if Path(compat).is_file() and compat not in preload.replace(":", " ").split():
+                env["LD_PRELOAD"] = f"{compat}:{preload}" if preload else compat
         super().__init__(
             python, sdk_root, simulation=simulation, service="sharpa_xr_service.py",
             service_args=("--mode", input_mode, "--sides", ",".join(sides)), env=env,

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 from dexim.core.robot_interface import JointCommand
-from dexim.sharpa.interface.backend import NativeSdkSession
+from dexim.sharpa.interface.backend import NativeSdkSession, load_sdk
 from dexim.sharpa.interface.sharpa_interface import (
     MockSharpaInterface,
     SharpaInterface,
@@ -174,6 +174,7 @@ def run(connection, args):
                 path = PROFILES / f"{side}-profile.yaml"
                 serial = yaml.safe_load(path.read_text())["serial"]
                 models[side], profiles[side] = load_hardware_profile(path, serial, side)
+            load_sdk(args.sdk_root)
             sdk = resources.enter_context(
                 NativeSdkSession(args.sdk_root, [profile["serial"] for profile in profiles.values()])
             )
@@ -203,6 +204,8 @@ def run(connection, args):
                 except Exception as exc:
                     failures.append(f"{side} Wave: {exc}")
             if failures:
+                if failure:
+                    failures.insert(0, failure)
                 raise RuntimeError("; ".join(failures))
             if guardian is not None:
                 guardian.terminate()
