@@ -14,7 +14,7 @@ Extract the official MANUS 3.2 Linux SDK and pass its `Python` directory to setu
 python integrations/sharpa/tools/setup_wave.py --manus-sdk /path/to/MANUS-SDK/Python
 ```
 
-On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. Start and stop Wave control on Ubuntu with `dexim-sharpa teleop`. Thor subscribes to the host's telemetry for recording. [Host and Thor commands](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
+On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. Start `./wave.sh host` on Ubuntu for disarmed standby. Thor discovers the service, coordinates motion and recording, and can replay recorded joint targets. Use `./wave.sh host --standalone` only for independent control. [Host and Thor commands](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
 
 ### Guided MANUS calibration
 

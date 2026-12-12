@@ -226,6 +226,8 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 |   `--display-mode`    |  Choose XR display mode (how to view the robot perspective)  | `immersive` (immersive)`ego` (pass-through + small first-person window)`pass-through` (pass-through only) |    `immersive`    |
 |        `--arm`        |      Select the robot arm type (see 0. 📖 Introduction)       | `G1_29` `G1_23` `H1_2` `H1` `H2` `R1_A5` `R1_A7` |      `G1_29`      |
 |        `--ee`         | Select the end-effector type of the arm (see 0. 📖 Introduction) | `dex1` `dex1_internal` `dex3` `inspire_ftp` `inspire_dfx` `brainco` `sharpa_wave` |       None        |
+| `--wave-remote` | Coordinate both hands with XR on a trusted robot LAN | Flag (enabled by `wave.sh xr`) | Off |
+| `--wave-host` | Select a remote Wave controller | Host PC IPv4 address | UDP discovery |
 | `--wave-endpoint` | Subscribe to telemetry from a separately operated Wave host | TCP endpoint with `--ee sharpa_wave --record` | None |
 | `--wave-node-id` | Match the left node ID in the Wave host's YAML | Node ID | `sharpa` |
 | `--wave-right-endpoint` | Subscribe to right Wave telemetry | TCP endpoint with `--ee sharpa_wave --record` | None |
@@ -497,71 +499,46 @@ Setup creates a private Python environment and fills in missing files in `.local
 
 The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. For 3.1.1 or remote MANUS Core, calibrate in MANUS Core first and use `./wave.sh calibrate-neutral` in place of `./wave.sh calibrate`. Recapture neutral alignment when switching SDKs.
 
-Run the relay command printed by `network` on the H2-Plus and leave it running. Then run **`./wave.sh host` on the Host PC**. Both hands start moving automatically once ready. Ctrl-C there stops both. After Wi-Fi reconnects, repeat the network step and restart the relay if the Host PC address changed.
-
-**On Thor**, activate the XR environment. Choose one command from the repository root.
-
-```bash
-./wave.sh xr                                  # XR arm control only
-./wave.sh xr --record --host USER@HOST_PC     # XR arm control with optional recording
-```
-
-Both commands initialize the H2 arm controller. Press `r` to start wrist tracking, `s` to start or save an episode when recording is enabled, and `q` to exit XR. The Host PC continues driving the fingers until stopped there. XR skips automatic arm homing because the hands can still be moving.
-
-Recording needs `pyzmq` and `msgpack` in the XR environment and synchronized clocks on Thor and the Host PC. Replace `USER@HOST_PC` with the SSH destination. The launcher forwards both telemetry ports and closes its tunnel when XR exits. For a pre-existing tunnel or directly reachable endpoints, omit `--host`. The previous `./wave.sh record` command remains an alias for `./wave.sh xr --record`.
-
-See [network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) or [custom host settings](#two-wave-hands-on-the-host-pc).
-
-With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input.
-
 #### Ubuntu Wave host with Thor XR recording
 
-Connect the wireless MANUS dongle and license key to the Ubuntu Host PC. The host runs the MANUS SDK, retargets the glove data, drives the Wave, and publishes its measured positions and accepted targets. Set up the host and capture neutral alignment for the actual glove and SDK before live operation. [MANUS Linux SDK and Wave setup](integrations/sharpa/README.md#official-manus-sdk-on-linux)
+Run each command from the repository root. Leave the first two processes open. Operators start and stop them manually.
 
-On the Host PC, set `data_endpoint: tcp://127.0.0.1:5556` and `bind_data: true` in the site YAML. From the Wave environment, start tracking locally. Press Ctrl-C there to stop and release the Wave.
+| Machine | Command | Purpose |
+|---|---|---|
+| H2-Plus | `sudo ./wave.sh relay HOST_PC_IP --configure` | Use the command printed by `network` to route the hardware traffic. |
+| Host PC | `./wave.sh host` | Prepare MANUS, Sharpa V4 and both Waves. Wait for “Wave ready” in disarmed standby. |
+| Thor | `./wave.sh xr --record` | Discover the host, initialize XR and enable recording. Omit `--record` for tracking alone. |
 
-You can start the Host PC service with XR closed. It keeps controlling the Wave and publishing joint telemetry when Thor connects, disconnects, or exits.
+Press **r** on Thor to start both hands and wrist tracking. XR waits for both hands to accept a target. Press **s** to begin or finish an episode. **q** finalizes the episode, returns both hands to standby and exits XR. The host stays open for the next session. Stop it with Ctrl-C before stopping the relay. XR skips automatic arm homing with Wave.
 
-```bash
-dexim-sharpa teleop --config /home/operator/wave/live-left.yaml
-```
+Thor owns the session, arm IK, cameras and dataset. Use XR controllers for wrist tracking by default or `--input-mode hand` for optical hand tracking. The Host PC keeps the glove-to-hand loop local. It acknowledges episode boundaries and streams joint measurements and accepted targets. Only Thor writes the episode. `./wave.sh record` is an alias for `./wave.sh xr --record`.
 
-On Thor, install `pyzmq` and `msgpack` in the XR Python environment and synchronize both computers' clocks. If the publisher binds to loopback as above, leave this forwarding command running in a separate Thor terminal.
+Use a **trusted, isolated robot network**. The service has no authentication or encryption. Anyone with access to the control port can request motion when idle. Restrict access to Thor. Remote mode listens on all interfaces. Discovery uses UDP 5578, session control uses TCP 5578, and telemetry uses TCP 5556 and 5557 by default. Thor needs `pyzmq` and `msgpack` in its XR environment. Synchronize both clocks for recording and replay.
 
-```bash
-ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:5556:127.0.0.1:5556 operator@192.168.125.50
-```
+If broadcast is blocked or multiple hosts answer, select the Host PC directly, for example `./wave.sh xr --record --host 192.168.125.103`. Thor must be able to reach the Host PC over TCP. The [hardware relay](integrations/sharpa/H2-plus-wave-network.md) forwards Wave device traffic separately. After DHCP changes, rerun `network` and restart the relay with the new IP.
 
-Run the XR recorder from `teleop/` on Thor.
-
-```bash
-python teleop_hand_and_arm.py --arm H2 --ee sharpa_wave --record \
-  --wave-endpoint tcp://127.0.0.1:5556
-```
-
-Press `r` to start XR wrist tracking, `s` to toggle episode recording, and `q` to exit Thor. Stop the Wave at the Host PC. In this mode Thor skips automatic arm homing because it has no Wave shutdown confirmation. Pass `--wave-node-id` if the site YAML changes the default node ID. If the publisher is reachable over a private network, Thor can use its address directly as the endpoint.
-
-Each recorded XR frame includes the latest fresh measured hand positions in `states.left_ee.qpos` and SDK-accepted targets in `actions.left_ee.qpos`. Both use the canonical 22-joint order and radians, with source Unix timestamps in `stamp`. Thor requires both streams to start recording. If either expires during recording, Thor saves the episode with an `incomplete_reason` in `data.json`. Press `s` to start a new episode after both streams recover.
+A lost XR heartbeat for one second returns the hands to standby. Restart XR and explicitly start a new session. A hardware or MANUS fault can end the host process. Check its printed report under `.local/teleop/runs/` before restarting. A recording failure alone leaves tracking available.
 
 #### Two Wave hands on the Host PC
 
-Use a qualified site YAML and a saved neutral capture for each glove. On the Host PC, activate the Wave environment and place the site files at `.local/teleop/left.yaml` and `.local/teleop/right.yaml`. Use the same Wave SDK installation for both. The launcher assumes node `sharpa` on `tcp://127.0.0.1:5556` and `sharpa-right` on `tcp://127.0.0.1:5557` for recording. [Wave setup and calibration](integrations/sharpa/README.md)
+For custom installations set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, `WAVE_RIGHT_CONFIG` and any SDK library variables in the operator-owned Bash file `.local/teleop/host.env`. Set `WAVE_H2_IP=192.168.125.163` to check routes and Wave control ports at launch. Use the same SDK installation for both hands. Each site YAML needs a unique node ID and a distinct TCP publisher port with `bind_data: true`. The host advertises the configured ports and node IDs to Thor without changing the YAML.
 
-For a different installation, create `.local/teleop/host.env` on the Host PC and set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, and `WAVE_RIGHT_CONFIG` to the absolute paths for your executable and site files. Add any SDK library environment variables your installation requires. The launcher reads this file as Bash.
+For independent evaluation, `./wave.sh host --standalone 30` **starts motion automatically** when ready and stops after 30 seconds. Omit the duration to run until Ctrl-C. This mode keeps the original telemetry bindings and ignores XR commands. For telemetry-only recording from independently operated publishers, pass explicit `--wave-endpoint` and/or `--wave-right-endpoint` options to `./wave.sh xr --record`. XR then has no hand lifecycle control.
 
-For the H2-Plus topology, set `WAVE_H2_IP=192.168.125.163` in that file so `wave.sh host` checks the routes and both Wave TCP ports before starting. If Wi-Fi reconnects or the Host PC address changes, rerun the network command and restart the relay with the printed address.
+#### Replay on Thor
 
-Run each command from the repository root on the machine shown.
+Use a recorded episode directory or its `data.json` file. Relative paths start at the repository root.
 
-| Machine | Command | When to run |
-| --- | --- | --- |
-| Host PC | `./wave.sh network` | When using the H2-Plus subnets, add the two temporary routes and print the current Host PC address. |
-| H2-Plus | `sudo ./wave.sh relay HOST_PC_IP --configure` | Use the printed Host PC address. Leave the relay running while controlling the hands. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
-| Host PC | `./wave.sh check` | Optional site YAML validation with the motors idle. |
-| Host PC | `./wave.sh host` | Starts motion when both gloves and Waves are ready. Press Ctrl-C to stop both. Add `30` to stop after 30 seconds of tracking. |
-| Thor | `./wave.sh xr` or `./wave.sh xr --record --host USER@HOST_PC` | Start XR with or without recording. |
+```bash
+episode="teleop/utils/data/pick cube/episode_0000"
+./wave.sh replay "$episode" --visualize
+./wave.sh replay "$episode" --arm-only --speed 0.5
+./wave.sh replay "$episode" --speed 0.5
+```
 
-A fault on either hand stops both Waves on the Host PC. The launcher prints the report path under `.local/teleop/runs/`. Unchanged SDK poses do not refresh either hand's input deadline. For custom telemetry ports, set `WAVE_LEFT_ENDPOINT` and `WAVE_RIGHT_ENDPOINT` on Thor and omit `--host`. The managed tunnel uses the default ports.
+`--visualize` opens Rerun offline with images and joint plots. The other commands request **physical motion** after confirmation. Use Ctrl-C to interrupt. Arm-only playback needs no Wave host. For both hands leave the relay and `./wave.sh host` running in standby. The host still initializes MANUS and V4 but uses recorded joint targets during replay. The same `--host IP` override works here.
+
+Hardware replay rejects incomplete episodes, approaches the first target from measured positions and follows frame timestamps at up to original speed. Older recordings with no frame timestamps use their nominal frequency. The H2 controller applies its velocity limits and recomputes gravity compensation. The hands receive recorded targets at XR frame timing with interpolation. This reproduces the sampled actions approximately. It cannot recover intermediate hand commands or the original low-level arm commands.
 
 #### Episode data on Thor
 

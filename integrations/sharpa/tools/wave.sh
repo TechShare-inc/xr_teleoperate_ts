@@ -16,17 +16,18 @@ Usage: wave.sh COMMAND
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
   calibrate-neutral [left|right]
                          Capture only neutral alignment (also for legacy or remote).
-  host [SECONDS]         Start both Waves on the Host PC. Default is until Ctrl-C.
+  host                   Wait for Thor to start and stop both Waves.
+  host --standalone [SECONDS]
+                         Start both Waves locally until Ctrl-C or timeout.
   check                 Validate the Host PC configuration files without motion.
   network [H2_IP]        Add temporary Host PC routes and show its current Wi-Fi IP.
   relay HOST_PC_IP [--configure]
                          Forward Wave feedback on H2-Plus. Run with sudo.
                          --configure also sets up forwarding and SNAT until relay exit.
-  xr [XR OPTIONS]        Start XR arm tracking on Thor. The Host PC controls the hands.
-  xr --record [--host USER@HOST_PC] [XR OPTIONS]
-                         Record both hands. --host opens and closes the SSH tunnel.
-  tunnel USER@HOST_PC    Forward both telemetry ports from Thor over SSH.
+  xr [--host IP] [--record] [XR OPTIONS]
+                         Control both hands from Thor. Discovers the host by default.
   record [XR OPTIONS]    Alias for xr --record.
+  replay [OPTIONS]       Replay a recorded episode from Thor.
 
 Host PC settings can be set in .local/teleop/host.env. See the README runbook.
 EOF
@@ -36,9 +37,6 @@ fail() {
     printf '%s\n' "$*" >&2
     exit 2
 }
-
-forwarding=(-NT -o ExitOnForwardFailure=yes
-            -L 127.0.0.1:5556:127.0.0.1:5556 -L 127.0.0.1:5557:127.0.0.1:5557)
 
 case "${1:-}" in
     host|check|calibrate|calibrate-neutral|network)
@@ -81,6 +79,16 @@ case "${1:-help}" in
     host|check|calibrate|calibrate-neutral)
         action="$1"
         shift
+        if [[ "$action" == host ]]; then
+            mode=(--remote)
+            if [[ "${1:-}" == --standalone ]]; then
+                shift
+                (( $# <= 1 )) || fail "Usage: wave.sh host --standalone [SECONDS]"
+                mode=(--seconds "${1:-0}")
+            elif (( $# )); then
+                fail "Usage: wave.sh host [--standalone [SECONDS]]"
+            fi
+        fi
         (( $# <= 1 )) || fail "Usage: wave.sh $action"
         if [[ "$action" == check && $# != 0 ]]; then
             fail "Usage: wave.sh check"
@@ -139,10 +147,15 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         umask 077
         mkdir -p -- "$site_dir/runs"
         run_dir="$(mktemp -d "$site_dir/runs/session-XXXXXXXX")"
-        printf 'Both Waves start when ready. Press Ctrl-C to stop.\nSession report %s/report.json\n' "$run_dir"
+        if [[ "${mode[0]}" == --remote ]]; then
+            echo "Waiting for Thor to start both Waves."
+        else
+            echo "Both Waves start when ready."
+        fi
+        printf 'Press Ctrl-C to stop.\nSession report %s/report.json\n' "$run_dir"
         cd -- "$run_dir"
         exec "$wave_cli" teleop --config "$left_config" --config "$right_config" \
-            --seconds "${1:-0}" --report "$run_dir/report.json"
+            "${mode[@]}" --report "$run_dir/report.json"
         ;;
     network)
         (( $# <= 2 )) || fail "Usage: wave.sh network [H2_IP]"
@@ -156,56 +169,34 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         shift 2
         exec python3 "$repo_dir/integrations/sharpa/tools/relay_wave_udp.py" --host "$host_ip" "$@"
         ;;
-    tunnel)
-        (( $# == 2 )) || fail "Usage: wave.sh tunnel USER@HOST_PC"
-        exec ssh "${forwarding[@]}" -- "$2"
+    replay)
+        shift
+        cd -- "$repo_dir"
+        exec "${WAVE_XR_PYTHON:-python3}" -m teleop.wave_replay "$@"
         ;;
     xr|record)
-        record=false
-        if [[ "$1" == record ]]; then record=true; fi
-        shift
-        host=""
         options=()
+        if [[ "$1" == record ]]; then options+=(--record); fi
+        shift
+        remote=(--wave-remote)
         while (( $# )); do
             case "$1" in
-                --record) record=true ;;
                 --host)
-                    [[ -n "${2:-}" && "$2" != -* ]] || fail "Usage: wave.sh xr --record --host USER@HOST_PC"
-                    host="$2"
+                    [[ -n "${2:-}" && "$2" != -* ]] || fail "Usage: wave.sh xr --host IP"
+                    options+=(--wave-host "$2")
                     shift
+                    ;;
+                --wave-endpoint|--wave-right-endpoint|--wave-endpoint=*|--wave-right-endpoint=*)
+                    remote=()
+                    options+=("$1")
                     ;;
                 *) options+=("$1") ;;
             esac
             shift
         done
         cd -- "$repo_dir/teleop"
-        xr=("${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py --arm H2 --ee sharpa_wave)
-        if [[ -n "$host" ]]; then
-            [[ "$record" == true ]] || fail "--host requires --record"
-            # A private master lets SSH finish authentication and bind both ports
-            # before XR starts. Closing it leaves unrelated SSH sessions alone.
-            tunnel_dir="$(mktemp -d /tmp/wave-ssh.XXXXXXXX)"
-            close_tunnel() {
-                if [[ -S "$tunnel_dir/master" ]]; then
-                    ssh -S "$tunnel_dir/master" -O exit -- "$host" || true
-                fi
-                rmdir "$tunnel_dir" || true
-            }
-            trap close_tunnel EXIT
-            trap 'exit 130' INT
-            trap 'exit 143' TERM
-            ssh -fM -S "$tunnel_dir/master" "${forwarding[@]}" -- "$host"
-            WAVE_LEFT_ENDPOINT=tcp://127.0.0.1:5556
-            WAVE_RIGHT_ENDPOINT=tcp://127.0.0.1:5557
-        fi
-        if [[ "$record" == true ]]; then
-            xr+=(--record --wave-endpoint "${WAVE_LEFT_ENDPOINT:-tcp://127.0.0.1:5556}"
-                 --wave-right-endpoint "${WAVE_RIGHT_ENDPOINT:-tcp://127.0.0.1:5557}")
-        fi
-        if [[ -z "$host" ]]; then
-            exec "${xr[@]}" "${options[@]}"
-        fi
-        "${xr[@]}" "${options[@]}"
+        exec "${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py \
+            --arm H2 --ee sharpa_wave "${remote[@]}" "${options[@]}"
         ;;
     help|-h|--help)
         usage
