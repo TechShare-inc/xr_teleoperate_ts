@@ -166,7 +166,6 @@ class EpisodeWriter:
         self.first_item = True
 
         self.is_available = False  # After the episode is created, the class is marked as unavailable until the episode is successfully saved
-        logger_mp.info(f"==> New episode created: {self.episode_dir}")
         return True  # Return True if the episode is successfully created
 
     def _fail(self, reason):
@@ -230,6 +229,13 @@ class EpisodeWriter:
                 for _ in range(2):
                     try:
                         self._save_episode()
+                        reason = self.error or self.incomplete_reason
+                        if reason:
+                            logger_mp.warning(f"Saved incomplete episode to {self.json_path}. {reason}")
+                        else:
+                            count = self.item_id + 1
+                            unit = "frame" if count == 1 else "frames"
+                            logger_mp.info(f"Saved {count} {unit} to {self.json_path}")
                         break
                     except (OSError, TypeError, ValueError) as exc:
                         self._fail(f"Failed to finalize episode: {exc}")
@@ -317,6 +323,7 @@ class EpisodeWriter:
             return
         if incomplete_reason is not None:
             self.incomplete_reason = incomplete_reason
+        logger_mp.info(f"Recording stopped. Saving episode_{self.episode_id:04d}...")
         self.need_save = True
 
     def _save_episode(self):

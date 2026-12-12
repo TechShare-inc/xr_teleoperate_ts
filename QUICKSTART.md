@@ -58,11 +58,25 @@ Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connect
 
 Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs.
 
-In the **Thor XR terminal**, press **r** to start tracking, **s** to start recording, **s** again to save, and **q** to stop. On normal exit, the arms return home once both Wave hands confirm standby. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay.
+### Thor keyboard controls
+
+Update both machines and restart the Host PC Wave service before using the new controls. Launching XR moves the H2 arms to standby. Keep clear of the robot.
+
+| Key | Action in the Thor XR terminal |
+|---|---|
+| **Space** | Start tracking. Press again to save any active episode and hold the arm pose and hand targets. Press again to resume following the controllers and gloves. |
+| **R** | While tracking with `--record`, start an episode or stop and save it. Tracking continues. |
+| **H** | Save any active episode, disable the hands and return the arms home. XR stays open. Press **Space** to start again. |
+| **Q** | Save any active episode, return to standby and close XR. The Host PC service, cameras and relay stay running. |
+| **?** | Show controls, tracking state and recording status. |
+
+Pause keeps the motors enabled. Match your pose to the robot before resuming. **H** and **Q** can move the arms and release a grasp. The arms return home only after both hands confirm standby. A lost session or unconfirmed stop skips the return.
+
+Wait for the saved frame count and file path before starting another episode. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay. IPC clients retain their existing start, recording toggle and stop commands.
 
 ### Optional open-hand motion
 
-With both machines updated, append `--wave-neutral` to the Thor XR command. Keep both hands clear. On **r**, the controller commands Sharpa's open pose (all 22 targets at zero radians) before following the gloves. On normal **q** during tracking, it commands the same pose before disabling. The velocity limits still apply. SDK acknowledgement confirms the target, not the final physical position. Registration, replay, faults and lost connections never request this return.
+Append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22 zero-radian targets) when starting from standby and before disabling on a normal **H** or **Q**. Pause and resume skip this motion. Velocity limits still apply. SDK acknowledgement confirms the target only. Registration, replay, faults and lost connections skip this return.
 
 ## Check recording without motion
 

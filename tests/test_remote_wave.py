@@ -60,6 +60,14 @@ def test_remote_session(tmp_path, monkeypatch):
                 with pytest.raises(RuntimeError, match="another XR"):
                     remote_wave.RemoteWaveController(local)
                 client.record_stop()
+                client.set_paused(True)
+                assert all(n.hold_position for n in nodes.values())
+                client.set_paused(False)
+                assert not any(n.hold_position for n in nodes.values())
+                client.set_paused(True)
+                assert client.standby(neutral=True)
+                assert all(n.paused and not n.hold_position for n in nodes.values())
+                client.start(neutral=True)
                 assert client.close(neutral=True) is True
                 assert all(not node.interface._backend.q.any() for node in nodes.values())
                 assert all(node.paused for node in nodes.values())

@@ -25,6 +25,8 @@ def xr(monkeypatch):
     arm = sys.modules["teleop.robot_control.robot_arm"].H2_ArmController
     telemetry = sys.modules["teleop.robot_control.wave_session"].WaveTelemetry
     writer = sys.modules["teleop.utils.episode_writer"].EpisodeWriter
+    writer.return_value.episode_id = 0
+    writer.return_value.need_save = False
     writer.return_value.error = writer.return_value.incomplete_reason = None
     metadata = sys.modules["teleop.utils.wave_recording"].wave_metadata
     camera = sys.modules["teleimager.image_client"].ImageClient.return_value
@@ -43,7 +45,7 @@ def xr(monkeypatch):
         "right": ("tcp://host:5557", "sharpa-right"),
     }
 
-    def run(record, remote=False, expect_arm=True, neutral=False):
+    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False):
         def start():
             press = ipc.call_args.kwargs["on_press"]
             press("r")
@@ -52,6 +54,8 @@ def xr(monkeypatch):
 
         ipc.return_value.start.side_effect = start
         argv = [str(script), "--arm", "H2", "--ee", "sharpa_wave", "--motion", "--ipc"]
+        if keyboard:
+            argv.remove("--ipc")
         if record:
             argv.append("--record")
             if not remote:
@@ -253,3 +257,37 @@ def test_webrtc_recording_uses_three_jpegs_without_decoding(xr):
     frame = xr.writer.return_value.add_item.call_args.kwargs
     assert frame["colors"] == images
     assert frame["camera_timestamps"] == {"color_0": 100, "color_1": 101, "color_2": 102}
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_wave_keyboard_session(xr, restart):
+    from threading import Event
+    from unittest.mock import call
+
+    ready = Event()
+    keys = iter(["r", "?", "space", "r", "r", "r", "space", "space", "space",
+                 "h", *(["space", "r"] if restart else []), "q"])
+    remote = xr.controller.return_value
+    xr.data.right_ctrl_aButton = False
+    xr.telemetry.return_value.recording_positions.return_value = ([0.1] * 22, [0.2] * 22)
+    listener = sys.modules["sshkeyboard"].listen_keyboard
+    listener.side_effect = lambda **kwargs: ready.set()
+
+    def tick():
+        assert ready.wait(1)
+        press = listener.call_args.kwargs["on_press"]
+        press(next(keys))
+
+    remote.tick.side_effect = tick
+    remote.close.return_value = restart
+    assert xr.run(record=True, remote=True, keyboard=True) == 0
+    assert remote.start.call_count == 1 + restart
+    assert remote.set_paused.call_args_list == [call(True), call(False), call(True)]
+    remote.standby.assert_called_once_with(neutral=False)
+    assert xr.arm.ctrl_dual_arm_go_home.call_args_list == (
+        [call(release=False), call()] if restart else [call(release=False)]
+    )
+    assert xr.arm.release_motion_control.call_count == int(not restart)
+    assert remote.record_start.call_count == remote.record_stop.call_count == 2 + restart
+    assert xr.writer.return_value.save_episode.call_count == 2 + restart
+    remote.close.assert_called_once_with(neutral=False)

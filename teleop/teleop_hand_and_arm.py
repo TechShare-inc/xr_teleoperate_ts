@@ -30,35 +30,68 @@ def publish_reset_category(category: int, publisher): # Scene Reset signal
     publisher.Write(msg)
     logger_mp.info(f"published reset category: {category}")
 
-# state transition
-START          = False  # Enable to start robot following VR user motion
-STOP           = False  # Enable to begin system exit procedure
-READY          = False  # Ready to (1) enter START state, (2) enter RECORD_RUNNING state
-RECORD_RUNNING = False  # True if [Recording]
-RECORD_TOGGLE  = False  # Toggle recording state
-#  -------        ---------                -----------                -----------            ---------
-#   state          [Ready]      ==>        [Recording]     ==>         [AutoSave]     -->     [Ready]
-#  -------        ---------      |         -----------      |         -----------      |     ---------
-#   START           True         |manual      True          |manual      True          |        True
-#   READY           True         |set         False         |set         False         |auto    True
-#   RECORD_RUNNING  False        |to          True          |to          False         |        False
-#                                ∨                          ∨                          ∨
-#   RECORD_TOGGLE   False       True          False        True          False                  False
-#  -------        ---------                -----------                 -----------            ---------
-#  ==> manual: when READY is True, set RECORD_TOGGLE=True to transition.
-#  --> auto  : Auto-transition after saving data.
+START = STOP = READY = False
+RECORD_RUNNING = RECORD_TOGGLE = False
+phase = "initializing"
+transition = None
+
+
+def show_controls():
+    if wave_keyboard:
+        logger_mp.info("[Space] start / pause / resume   [H] standby   [Q] exit   [?] status")
+        if args.record:
+            logger_mp.info("[R] start recording / stop and save")
+        if RECORD_RUNNING:
+            elapsed = time.monotonic() - recording_started
+            status = (f"recording episode_{recorder.episode_id:04d} | "
+                      f"{elapsed:.1f}s | {recorder.item_id + 1} frames queued or written")
+        elif recorder is not None and recorder.need_save:
+            status = "saving"
+        else:
+            status = "recording off" if args.record else "recording disabled"
+        logger_mp.info(f"{phase.upper()} | {status}")
+    else:
+        logger_mp.info("[r] start tracking   [q] exit")
+        if args.record:
+            logger_mp.info("[s] start recording / stop and save")
+    if not args.record:
+        logger_mp.info("Recording disabled. Launch with --record to enable.")
+
 
 def on_press(key):
-    global STOP, START, RECORD_TOGGLE
-    if key == 'r':
-        START = True
-    elif key == 'q':
+    global STOP, START, RECORD_TOGGLE, transition
+    key = key.lower()
+    if key == "q":
         START = False
         STOP = True
-    elif key == 's' and START == True:
-        RECORD_TOGGLE = True
-    else:
-        logger_mp.warning(f"[on_press] {key} was pressed, but no action is defined for this key.")
+        logger_mp.info("[Q] Shutdown requested.")
+    elif STOP:
+        return
+    elif not wave_keyboard:
+        # Preserve IPC CMD_START and the upstream controls for other robots.
+        if key == "r":
+            START = True
+        elif key == "s" and START and args.record:
+            RECORD_TOGGLE = True
+    elif key == "?":
+        show_controls()
+    elif transition or phase not in ("standby", "tracking", "paused"):
+        return
+    elif key in ("space", " "):
+        if phase == "standby":
+            START = True
+        else:
+            transition = "pause" if phase == "tracking" else "resume"
+    elif key == "h" and phase != "standby":
+        transition = "home"
+    elif key == "r":
+        if not args.record:
+            logger_mp.info("Recording disabled. Launch with --record to enable.")
+        elif phase != "tracking":
+            logger_mp.info("Press [Space] to track before recording.")
+        else:
+            RECORD_TOGGLE = True
+
 
 def get_state() -> dict:
     """Return current heartbeat state"""
@@ -194,8 +227,11 @@ if __name__ == '__main__':
         if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
             parser.error("--wave-max-sample-age must be finite and positive.")
 
+    wave_keyboard = args.arm == "H2" and args.wave_remote and not args.ipc
     session_failure = None
     remote_wave = None
+    returned_home = False
+    recording_started = 0.0
     recorder = None
     wave_telemetry = {}
     exit_status = 0
@@ -242,6 +278,8 @@ if __name__ == '__main__':
         if args.wave_remote:
             from teleop.robot_control.remote_wave import RemoteWaveController
             remote_wave = RemoteWaveController(host=args.wave_host, cancelled=lambda: STOP)
+            if wave_keyboard and not remote_wave.supports_hold:
+                raise RuntimeError("Update and restart the Host PC Wave service for Space pause.")
             if args.record:
                 wave_endpoints = remote_wave.endpoints
                 args.wave_endpoint, args.wave_node_id = wave_endpoints["left"]
@@ -384,42 +422,79 @@ if __name__ == '__main__':
                                      rerun_log = not args.headless,
                                      metadata = metadata)
 
-        logger_mp.info("----------------------------------------------------------------")
-        logger_mp.info("🟢  Press [r] to start syncing the robot with your movements.")
-        if args.record:
-            logger_mp.info("🟡  Press [s] to START or SAVE recording (toggle cycle).")
-        else:
-            logger_mp.info("🔵  Recording is DISABLED (run with --record to enable).")
-        logger_mp.info("🔴  Press [q] to stop and exit the program.")
-        logger_mp.info("⚠️  IMPORTANT: Please keep your distance and stay safe.")
+        record_keys = "[R]" if wave_keyboard else "[s]"
+        phase = "standby"
+        show_controls()
+        logger_mp.info("Keep clear. Standby and normal exit can move the robot.")
         READY = True
+        head_img = left_wrist_img = right_wrist_img = None
         while not STOP:
-            if remote_wave is not None:
-                remote_wave.tick()
-            for reader in wave_telemetry.values():
-                reader.recording_positions()
-            if START:
+            if transition:
+                action = transition
+                phase = "transition"
+                transition = None
+                RECORD_TOGGLE = False
+                if RECORD_RUNNING:
+                    save_recording()
+                if args.motion and args.input_mode == "controller":
+                    loco_wrapper.Move(0.0, 0.0, 0.0)
+                if action == "home":
+                    logger_mp.info("Returning Wave hands to standby.")
+                    arm_ctrl.hold_current_pose()
+                    if not remote_wave.standby(neutral=args.wave_neutral):
+                        raise RuntimeError("Wave standby unconfirmed")
+                    logger_mp.info("Both hands disabled. Returning arms home.")
+                    if not arm_ctrl.ctrl_dual_arm_go_home(release=False):
+                        raise RuntimeError("H2 home position was not confirmed")
+                    returned_home = True
+                    START = False
+                    phase = "standby"
+                    logger_mp.info("Standby reached. Press [Space] to start tracking.")
+                else:
+                    paused = action == "pause"
+                    if paused:
+                        arm_ctrl.hold_current_pose()
+                    remote_wave.set_paused(paused)
+                    phase = "paused" if paused else "tracking"
+                    logger_mp.info("Paused. Holding pose. [Space] resume, [H] standby."
+                                   if paused else "Tracking resumed.")
+
+            if phase in ("standby", "paused"):
+                if remote_wave is not None:
+                    remote_wave.tick()
+                for reader in wave_telemetry.values():
+                    reader.recording_positions()
+                if phase == "standby" and START and not STOP:
+                    returned_home = False
+                    phase = "starting"
+                    if remote_wave is not None:
+                        remote_wave.start(cancelled=lambda: STOP, neutral=args.wave_neutral)
+                    if STOP:
+                        break
+                    phase = "tracking"
+                    logger_mp.info("Tracking started.")
+                    if args.record:
+                        logger_mp.info(f"Press {record_keys} to start recording.")
+                else:
+                    if phase == "paused" and args.motion and args.input_mode == "controller":
+                        controls = tv_wrapper.get_tele_data()
+                        if controls.right_ctrl_aButton:
+                            STOP = True
+                        if controls.left_ctrl_thumbstick and controls.right_ctrl_thumbstick:
+                            loco_wrapper.Damp()
+                    if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
+                        head_img = img_client.get_head_frame(request_bgr=decode_head)
+                        if head_img is not None and head_img.bgr is not None:
+                            tv_wrapper.render_to_xr(head_img.bgr)
+                    time.sleep(0.033)
+                    continue
+            if STOP:
                 break
-            time.sleep(0.033)
-            if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
-                head_img = img_client.get_head_frame(request_bgr=decode_head)
-                if head_img is not None and head_img.bgr is not None:
-                    tv_wrapper.render_to_xr(head_img.bgr)
-
-        if not STOP and remote_wave is not None:
-            remote_wave.start(cancelled=lambda: STOP, neutral=args.wave_neutral)
-        if not STOP:
-            logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
-
-        head_img = None
-        left_wrist_img = None
-        right_wrist_img = None
-
-        # main loop. robot start to follow VR user's motion
-        while not STOP:
             start_time = time.time()
             if remote_wave is not None:
                 remote_wave.tick()
+            if STOP or transition:
+                continue
             # get image
             if camera_config['head_camera']['enable_zmq']:
                 if args.record or xr_need_local_img:
@@ -454,27 +529,31 @@ if __name__ == '__main__':
                 if RECORD_RUNNING and missing_wave:
                     reason = f"Stale or missing Wave telemetry: {', '.join(missing_wave)}"
                     save_recording(reason)
-                    logger_mp.error(f"Wave episode saved as incomplete. {reason}")
+                    logger_mp.error(f"Wave episode incomplete. {reason}")
             if args.record and RECORD_TOGGLE:
                 RECORD_TOGGLE = False
                 if not RECORD_RUNNING:
                     if missing_wave:
                         logger_mp.warning(
-                            f"Recording requires fresh Wave telemetry for {', '.join(missing_wave)}."
+                            f"Waiting for {', '.join(missing_wave)}. Press {record_keys} to retry."
                         )
                     else:
                         try:
                             RECORD_RUNNING = recorder.create_episode()
                             if not RECORD_RUNNING:
-                                logger_mp.error("Recording unavailable. Press s again after saving completes.")
+                                logger_mp.warning(f"Recording unavailable. Press {record_keys} after saving completes.")
                                 if recorder.error:
                                     exit_status = 1
-                            elif remote_wave is not None:
-                                remote_wave.record_start(f"episode_{recorder.episode_id:04d}")
+                            else:
+                                recording_started = time.monotonic()
+                                episode = f"episode_{recorder.episode_id:04d}"
+                                if remote_wave is not None:
+                                    remote_wave.record_start(episode)
+                                logger_mp.info(f"Recording {episode}. Press {record_keys} to stop and save.")
                         except Exception as exc:
                             if RECORD_RUNNING:
                                 save_recording(f"Wave recording start failed: {exc}")
-                            logger_mp.error(f"Cannot start recording: {exc}. Press s to retry.")
+                            logger_mp.error(f"Cannot start recording: {exc}. Press {record_keys} to retry.")
                             exit_status = 1
                 else:
                     save_recording()
@@ -512,12 +591,16 @@ if __name__ == '__main__':
             with xr_motion_data_ready.get_lock():
                 xr_motion_data_ready.value = tele_data.motion_data_ready
             
+            if wave_keyboard and (STOP or transition):
+                continue
             # high level control
             if args.input_mode == "controller" and args.motion:
                 # quit teleoperate
                 if tele_data.right_ctrl_aButton:
                     START = False
                     STOP = True
+                    if wave_keyboard:
+                        break
                 # command robot to enter damping mode. soft emergency stop function
                 if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
                     loco_wrapper.Damp()
@@ -536,6 +619,8 @@ if __name__ == '__main__':
             sol_q, sol_tauff  = arm_ik.solve_ik(tele_data.left_wrist_pose, tele_data.right_wrist_pose, current_lr_arm_q, current_lr_arm_dq)
             time_ik_end = time.time()
             logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
+            if wave_keyboard and (STOP or transition):
+                continue
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data
@@ -689,13 +774,20 @@ if __name__ == '__main__':
             exit_status = 1
     finally:
         wave_stopped = False
+        phase = "closing"
+        if RECORD_RUNNING:
+            save_recording(session_failure)
         if remote_wave is not None:
-            if RECORD_RUNNING:
-                save_recording(session_failure)
             try:
+                if remote_wave.started:
+                    if args.wave_neutral and STOP and session_failure is None:
+                        logger_mp.info("Requesting neutral hands before standby.")
+                    logger_mp.info("Stopping Wave tracking and waiting for standby.")
                 wave_stopped = remote_wave.close(
                     neutral=args.wave_neutral and STOP and session_failure is None
                 )
+                if wave_stopped:
+                    logger_mp.info("Both Wave hands confirmed disabled.")
             except Exception as exc:
                 logger_mp.error(f"Wave shutdown failed: {exc}")
                 exit_status = 1
@@ -706,10 +798,19 @@ if __name__ == '__main__':
             args.arm == "H2" and STOP and session_failure is None and wave_stopped
         ):
             try:
-                arm_ctrl.ctrl_dual_arm_go_home()
+                if arm_ctrl.ctrl_dual_arm_go_home() is False:
+                    logger_mp.error("H2 home position was not confirmed.")
+                    exit_status = 1
             except Exception as e:
                 logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
-        
+                exit_status = 1
+        elif returned_home and args.motion and STOP:
+            try:
+                arm_ctrl.release_motion_control()
+            except Exception as exc:
+                logger_mp.error(f"Failed to release H2 motion control: {exc}")
+                exit_status = 1
+
         try:
             if args.ipc:
                 ipc_server.stop()
@@ -753,5 +854,5 @@ if __name__ == '__main__':
         except Exception as e:
             logger_mp.error(f"Failed to close recorder: {e}")
             exit_status = 1
-        logger_mp.info("✅ Finally, exiting program.")
+        logger_mp.info("XR session closed." if not exit_status else "XR session closed with errors.")
         exit(exit_status)

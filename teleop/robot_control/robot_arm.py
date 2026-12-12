@@ -1568,7 +1568,16 @@ class H2_ArmController:
         """Return current state dq of the left and right arm motors."""
         return np.array([self.lowstate_buffer.GetData().motor_state[id].dq for id in H2_JointArmIndex])
 
-    def ctrl_dual_arm_go_home(self):
+    def release_motion_control(self):
+        for weight in np.linspace(1, 0, num=101):
+            self.msg.motor_cmd[H2_JointIndex.kNotUsedJoint0].q = weight
+            time.sleep(0.02)
+
+    def hold_current_pose(self):
+        with self.ctrl_lock:
+            self.q_target = self.get_current_dual_arm_q()
+
+    def ctrl_dual_arm_go_home(self, *, release=True):
         """Move both the left and right arms of the robot to their home position by setting the target joint angles (q) and torques (tau) to zero."""
         logger_mp.info("[H2_ArmController] ctrl_dual_arm_go_home start...")
         max_attempts = 100
@@ -1580,14 +1589,13 @@ class H2_ArmController:
         while current_attempts < max_attempts:
             current_q = self.get_current_dual_arm_q()
             if np.all(np.abs(current_q) < tolerance):
-                if self.motion_mode:
-                    for weight in np.linspace(1, 0, num=101):
-                        self.msg.motor_cmd[H2_JointIndex.kNotUsedJoint0].q = weight
-                        time.sleep(0.02)
+                if self.motion_mode and release:
+                    self.release_motion_control()
                 logger_mp.info("[H2_ArmController] both arms have reached the home position.")
-                break
+                return True
             current_attempts += 1
             time.sleep(0.05)
+        return False
 
     def set_arm_velocity_limit(self, velocity_limit = 30.0):
         '''Set the arm joint velocity limit in radians per second.'''

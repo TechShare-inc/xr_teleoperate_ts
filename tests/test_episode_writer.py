@@ -172,3 +172,17 @@ def test_camera_jpegs_saved_unchanged(recorder):
     for key, jpg in pictures.items():
         assert (Path(recorder.episode_dir) / frame["colors"][key]).read_bytes() == jpg
     sys.modules["cv2"].imwrite.assert_not_called()
+
+
+def test_recording_feedback(recorder, caplog):
+    caplog.set_level(logging.INFO)
+    assert recorder.add_item({})
+    wait_for_save(recorder)
+    assert "Recording stopped. Saving episode_0000" in caplog.text
+    assert f"Saved 1 frame to {recorder.json_path}" in caplog.text
+    caplog.clear()
+    assert recorder.create_episode()
+    recorder.save_episode(incomplete_reason="missing wrist")
+    wait_for_save(recorder)
+    assert "Saved incomplete episode" in caplog.text
+    assert "Saved 0 frames" not in caplog.text

@@ -115,6 +115,7 @@ class Session:
                 "streams": self.streams,
                 "start_timeout": self.start_timeout,
                 "neutral": True,
+                "hold": True,
             }
         if cmd in ("start", "replay"):
             if self.owner is not None:
@@ -135,7 +136,7 @@ class Session:
                 try:
                     if (
                         self.open_hands
-                        and self.mode == "tracking"
+                        and self.mode in ("tracking", "paused")
                         and request.get("neutral") is True
                     ):
                         self.request_neutral("stop")
@@ -149,6 +150,12 @@ class Session:
                     self.stop()
         elif self.owner is None:
             raise ValueError("Wave session ended, start again")
+        elif (cmd, self.mode) in (("pause", "tracking"), ("resume", "paused")):
+            if self.episode is not None:
+                raise ValueError("Stop recording before pausing Wave tracking")
+            for node in self.nodes.values():
+                node.hold_position = cmd == "pause"
+            self.mode = "paused" if cmd == "pause" else "tracking"
         elif cmd == "target" and self.mode == "replay":
             for side, q in _targets(request).items():
                 self.nodes[side].replay_target = q

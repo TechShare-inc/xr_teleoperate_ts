@@ -90,6 +90,7 @@ class RemoteWaveController:
             hello = self._call("hello", timeout=3)
             self.start_timeout = hello["start_timeout"]
             self.supports_neutral = hello.get("neutral", False)
+            self.supports_hold = hello.get("hold", False)
             self.endpoints = {
                 side: (f"tcp://{host}:{port}", node)
                 for side, (port, node) in hello["streams"].items()
@@ -166,15 +167,25 @@ class RemoteWaveController:
     def record_stop(self):
         self._call("record", episode=None)
 
+    def set_paused(self, paused):
+        expected = "paused" if paused else "tracking"
+        if self._call("pause" if paused else "resume").get("mode") != expected:
+            raise RuntimeError(f"Wave host did not confirm {expected}")
+
+    def standby(self, *, neutral=False) -> bool:
+        """Stop both hands, retaining the connection for another live start."""
+        if not self.started:
+            return False
+        reply = self._call("stop", timeout=6 if neutral else 4, neutral=neutral)
+        if reply.get("mode") != "standby":
+            raise RuntimeError("Wave host did not confirm standby")
+        self.started = False
+        return True
+
     def close(self, *, neutral=False) -> bool:
-        """Return true only after the host confirms standby for a started session."""
         if self.socket.closed:
             return False
         try:
-            if not self.started:
-                return False
-            if self._call("stop", timeout=6 if neutral else 4, neutral=neutral).get("mode") != "standby":
-                raise RuntimeError("Wave host did not confirm standby")
-            return True
+            return self.standby(neutral=neutral)
         finally:
             self.socket.close()

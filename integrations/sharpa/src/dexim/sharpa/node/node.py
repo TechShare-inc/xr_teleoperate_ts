@@ -87,6 +87,7 @@ class SharpaControlNode(PubSubDeviceNode):
         self._replaying = False
         self._active = False
         self._paused = False
+        self.hold_position = False
         self.neutral_phase = None
         self.neutral_reached = False
         self.pause_count = 0
@@ -133,6 +134,7 @@ class SharpaControlNode(PubSubDeviceNode):
         return self._paused and self.interface.stop_acknowledged and not self.fault
 
     def _invalidate(self, *, shutdown: bool = False) -> None:
+        self.hold_position = False
         self.neutral_phase = None
         self.neutral_reached = False
         self._active = self._paused = False
@@ -459,7 +461,9 @@ class SharpaControlNode(PubSubDeviceNode):
                 # Keep source freshness and velocity limits while both hands open.
                 self._write_target(np.zeros(22), deadline)
                 return
-            self._write_target(result.q, deadline)
+            # Keep live input deadlines and fault handling active while paused.
+            target = self.interface.accepted_command if self.hold_position else result.q
+            self._write_target(target, deadline)
             self._samples["sdk_ack_age"].append(self._clock() - result.submitted_at)
             source_stamp = self._frame_stamps.pop(result.frame_index, None)
             if source_stamp is not None:
