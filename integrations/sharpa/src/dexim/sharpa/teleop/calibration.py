@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dexim.core.messages import HandState
 
-from dexim.sharpa.node.alignment import neutral_direction, neutral_rotation
+from dexim.sharpa.node.alignment import neutral_rotation
 from dexim.sharpa.node.normalize import normalize_hand_state
 from dexim.sharpa.node.retargeter import NativeSolver
 from dexim.sharpa.teleop.source import publish_live_manus
@@ -43,7 +43,10 @@ def alignment_record(config, source_report, solver):
         normalize_hand_state(HandState.from_dict(s), config.sharpa)
         for s in source_report["samples"]
     ]
-    record = {
+    rotation = neutral_rotation(frames)
+    return {
+        "method": "flat neutral index/middle/ring proximal direction to model +Z",
+        "rotation_wxyz": rotation.as_quat()[[3, 0, 1, 2]].tolist(),
         "schema_version": 1,
         "glove_id": config.sharpa.get_glove_id(),
         "side": config.sharpa.side,
@@ -55,27 +58,10 @@ def alignment_record(config, source_report, solver):
         "captured_at": time.time(),
         "frame_count": len(frames),
     }
-    if config.sharpa.retargeting.backend == "vector":
-        neutral_direction(frames)  # Require a complete, straight, stationary capture.
-        rotation, record["vector_scales"] = solver.calibrate(frames)
-        record["method"] = "neutral glove palm aligned to the Wave URDF palm"
-    else:
-        rotation = neutral_rotation(frames)
-        record["method"] = (
-            "flat neutral index/middle/ring proximal direction to model +Z"
-        )
-    record["rotation_wxyz"] = rotation.as_quat()[[3, 0, 1, 2]].tolist()
-    return record
 
 
 def capture_alignment(config, output):
-    retargeting = config.sharpa.retargeting
-    if retargeting.backend == "vector":
-        from dexim.sharpa.node.vector_solver import VectorSolver
-
-        solver = VectorSolver(config.sharpa.side, retargeting.assets_dir)
-    else:
-        solver = NativeSolver(config.sharpa.side, retargeting.assets_dir)
+    solver = NativeSolver(config.sharpa.side, config.sharpa.retargeting.assets_dir)
     context = mp.get_context("spawn")
     messages = context.Queue()
     enabled, stop, ready = (context.Event() for _ in range(3))

@@ -120,20 +120,10 @@ def check(config_path: str | None) -> None:
             report["missing_external_assets"] = missing
             if "optimizer_root" not in missing:
                 try:
-                    if config.sharpa.retargeting.backend == "vector":
-                        from dexim.sharpa.node.vector_solver import VectorSolver
+                    from dexim.sharpa.node.retargeter import v4_native_libraries
 
-                        solver = VectorSolver(
-                            config.sharpa.side, assets["optimizer_root"]
-                        )
-                        report["optimizer_asset_manifest"] = solver.asset_manifest
-                    else:
-                        from dexim.sharpa.node.retargeter import v4_native_libraries
-
-                        v4_native_libraries(Path(assets["optimizer_root"]))
-                except (
-                    ImportError, OSError, ValueError, RuntimeError, KeyError
-                ) as exc:
+                    v4_native_libraries(Path(assets["optimizer_root"]))
+                except (OSError, ValueError) as exc:
                     retargeting_error = str(exc)
                 report["retargeting_error"] = retargeting_error
     click.echo(json.dumps(report, indent=2))

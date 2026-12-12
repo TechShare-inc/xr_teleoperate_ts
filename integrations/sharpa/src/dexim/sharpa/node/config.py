@@ -55,8 +55,8 @@ class RetargetingConfig:
     backend: str = "v4"
 
     def __post_init__(self) -> None:
-        if self.backend not in ("v4", "vector"):
-            raise ValueError("retargeting.backend must be 'v4' or 'vector'")
+        if self.backend != "v4":
+            raise ValueError("retargeting.backend must be 'v4'")
         if type(self.root_joint_id) is not int:
             raise ValueError("root_joint_id must be an integer, not bool or float")
         if (

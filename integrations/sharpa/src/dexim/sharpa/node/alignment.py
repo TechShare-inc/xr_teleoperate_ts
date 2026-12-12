@@ -70,7 +70,7 @@ def load_alignment(path, config, asset_manifest):
     ):
         raise ValueError("alignment quaternion must be finite and unit length")
     rotation = Rotation.from_quat(q[[1, 2, 3, 0]])
-    if config.retargeting.backend == "v4" and rotation.magnitude() > np.radians(45):
+    if rotation.magnitude() > np.radians(45):
         raise ValueError("alignment rotation exceeds 45 degrees")
     return rotation
 
