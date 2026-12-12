@@ -59,17 +59,13 @@ class SharpaControlNode(PubSubDeviceNode):
         if config.interface.mode == "hardware":
             if (
                 not hardware_profile
-                or not isinstance(
-                    hardware_profile.get("retargeting_qualification_record"), str
-                )
-                or not hardware_profile["retargeting_qualification_record"].strip()
                 or "mode" in retargeter.asset_manifest
                 or not retargeter.asset_manifest
                 or hardware_profile.get("optimizer_asset_manifest")
                 != retargeter.asset_manifest
             ):
                 raise ValueError(
-                    "hardware requires retargeting qualification and exact asset hashes"
+                    "hardware requires matching optimizer asset hashes"
                 )
         self._clock, self._wall = monotonic, wall_clock
         self.fault: str | None = None

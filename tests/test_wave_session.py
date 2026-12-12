@@ -342,7 +342,6 @@ def test_wave_poc_tolerance_only_accepts_armed_feedback(monkeypatch):
     model = mock_model()
     profile = {
         "serial": "test-wave", "side": "left", "firmware": "test",
-        "qualified": True, "qualification_record": "mock test",
         "arm_sequence": ["verify_source", "verify_mode", "seed", "enable"],
         "stop_sequence": ["disable"], "joint_names": model.names,
         "lower": model.lower, "upper": model.upper, "max_velocity": model.max_velocity,

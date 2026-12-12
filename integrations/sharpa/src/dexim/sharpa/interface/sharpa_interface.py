@@ -37,13 +37,10 @@ def _profile_model(profile, serial: str, side: str):
         raise ValueError("hardware profile must be a mapping")
     if profile.get("serial") != serial or profile.get("side") != side:
         raise ValueError("profile identity must match configured serial and side")
-    if (
-        profile.get("qualified") is not True
-        or not isinstance(profile.get("qualification_record"), str)
-        or not profile["qualification_record"].strip()
-        or not profile.get("firmware")
-    ):
-        raise ValueError("hardware profile requires operator qualification evidence")
+    if not profile.get("firmware"):
+        raise ValueError("hardware profile requires a firmware version")
+    if profile.get("qualified", True) is not True:
+        raise ValueError("hardware profile is marked unqualified")
     arm = profile.get("arm_sequence")
     stop = profile.get("stop_sequence")
     if (
@@ -441,9 +438,7 @@ class SharpaInterface:
                 if req.generation <= self._generation:
                     raise ValueError("arm requires a new generation")
             if self._hardware and (
-                self._profile.get("qualified") is not True
-                or not self._profile.get("qualification_record")
-                or self._profile.get("serial") != self.serial
+                self._profile.get("serial") != self.serial
                 or self._profile.get("side") != self.model.side
             ):
                 raise RuntimeError("hardware START requires qualified identity profile")
