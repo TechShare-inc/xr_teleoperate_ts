@@ -22,7 +22,7 @@ from dexim.sharpa.interface.sharpa_interface import (
 )
 from dexim.sharpa.model import mock_model
 
-from wave_session import HEARTBEAT_TIMEOUT, receive_message, send_message
+from wave_session import HEARTBEAT_TIMEOUT, STARTUP_HEARTBEAT_TIMEOUT, receive_message, send_message
 
 
 PROFILES = Path(__file__).resolve().parents[2] / "integrations/sharpa/examples"
@@ -174,7 +174,8 @@ def control(connection, interfaces, mode):
                         send_message(connection, tracking=True)
                         tracking = True
         now = time.monotonic()
-        if now - heartbeat >= HEARTBEAT_TIMEOUT:
+        timeout = STARTUP_HEARTBEAT_TIMEOUT if start is None and not seeds else HEARTBEAT_TIMEOUT
+        if now - heartbeat >= timeout:
             raise TimeoutError("Sharpa XR heartbeat lost")
         if held and now >= next_hold:
             for side, hand in interfaces.items():

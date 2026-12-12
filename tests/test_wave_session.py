@@ -236,11 +236,8 @@ def test_sharpa_xr_drives_and_records_both_hands(tmp_path, mode):
         left_hand_pos=points, right_hand_pos=points,
     )
     try:
-        def ready():
-            session.check()
-            return session.side == "left"
-
-        until(ready)
+        session.wait_ready(lambda: False, timeout=5)
+        assert session.side == "left"
         session.start()
         time.sleep(0.3)  # Waiting for the first XR event is not tracking loss.
 
@@ -421,7 +418,7 @@ def test_wave_poc_tolerance_only_accepts_armed_feedback(monkeypatch):
             interface.write(JointCommand(q=measured.q, stamp=time.time()))
 
         interface.disarm()
-        with pytest.raises(ValueError, match="feedback for left_thumb_CMC_FE"):
+        with pytest.raises(ValueError, match="left_thumb_CMC_FE.*2[.]00 degrees outside range before enabling"):
             interface.read()
 
         backend.q[0] = 0.0

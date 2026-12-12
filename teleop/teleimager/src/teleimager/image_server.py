@@ -1168,7 +1168,7 @@ class GStreamerCamera(BaseCamera):
         self.pipeline = None
         self.sink = None
         self._timeout_count = 0
-        self._warmup_frames = int(warmup_frames)
+        self._warmup_total = self._warmup_frames = int(warmup_frames)
 
         Gst.init(None)
 
@@ -1682,17 +1682,16 @@ class ImageServer:
             time.sleep(2.0)  # wait a bit for IsaacSim shared memory to be ready
 
         for camera_topic, camera in self._cameras.items():
-            # Use longer timeout for IsaacSim cameras since they need to wait for shared memory data
-            if self._isaacsim_enable:
-                timeout = 15.0
-            else:
-                timeout = 5.0
-            ready = camera.wait_until_ready(timeout=timeout)
-            if not ready:
-                logger.error(f"[Image Server] {camera_topic} ready timeout after {timeout}s.")
+            timeout = 15.0 if self._isaacsim_enable or isinstance(camera, GStreamerCamera) else 5.0
+            if not camera.wait_until_ready(timeout=timeout):
+                reason = f"{camera_topic} did not produce a frame within {timeout:g}s"
+                if isinstance(camera, GStreamerCamera) and camera._warmup_total:
+                    count = camera._warmup_total - camera._warmup_frames
+                    reason += f" (warmup {count}/{camera._warmup_total} frames)"
+                logger.error(f"[Image Server] {reason}")
                 self._stop_event.set()
                 self._clean_up()
-                raise RuntimeError(f"{camera_topic} did not produce a frame")
+                raise RuntimeError(reason)
             logger.info(f"[Image Server] {camera_topic} is ready.")
 
         for camera_topic, camera in self._cameras.items():
@@ -1772,7 +1771,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--cf', action = 'store_true', help = 'Enable camera found mode, print all connected cameras info')
     parser.add_argument('--rs', action = 'store_true', help = 'Enable RealSense camera mode. Otherwise only find UVC/OpenCV cameras.')
-    parser.add_argument('--no-affinity', action='store_false', dest='affinity', help='Disable CPU affinity setting for performance optimization.')
+    parser.add_argument('--affinity', action=argparse.BooleanOptionalAction,
+                        default=not os.path.exists("/etc/nv_tegra_release"),
+                        help="Pin to CPU cores 0–2 (off by default on Jetson).")
     args = parser.parse_args()
 
     if args.affinity:

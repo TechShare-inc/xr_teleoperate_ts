@@ -12,8 +12,8 @@ usage() {
 Usage: ./ts_teleop COMMAND
 
   setup thor             Prepare XR, cameras and certificates on JetPack.
-  doctor thor            Check the Thor installation and runtime services.
-  thor [XR OPTIONS]      Run cameras and XR. Use --ee sharpa for direct XR without the relay.
+  doctor thor            Initialize cameras after reboot and check Thor services.
+  thor [XR OPTIONS]      Run cameras and XR with H2 motion mode. --ee sharpa skips the relay.
   setup [--assets DIR] [--legacy-manus]
                          Download SDKs or use DIR and prepare the H2-Plus host.
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.

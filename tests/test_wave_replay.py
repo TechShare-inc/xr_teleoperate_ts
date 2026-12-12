@@ -184,7 +184,7 @@ def test_interrupt_and_restart(
         return wave
 
     switcher = Mock()
-    switcher.Enter_Debug_Mode.return_value = (0, {})
+    switcher.require_mode.return_value = "normal" if motion else "debug"
     for name, attrs in (
         ("unitree_sdk2py.core.channel", {"ChannelFactoryInitialize": Mock()}),
         ("teleop.robot_control.robot_arm", {"H2_ArmController": make_arm}),
@@ -269,7 +269,7 @@ def test_interrupt_and_restart(
         if waves:
             waves[1].close.assert_called_once()
             assert waves[1].replay_start.call_count == waves[1].standby.call_count == 2
-    switcher.Exit_Debug_Mode.assert_not_called()
+    switcher.require_mode.assert_called_with(motion)
 
 
 @pytest.mark.parametrize("key", [" ", "h", "q"])
@@ -352,3 +352,12 @@ def test_home_requires_wave_ack(monkeypatch, confirmed):
         arm.ctrl_dual_arm.assert_not_called()
         arm.ctrl_dual_arm_go_home.assert_not_called()
     remote.standby.assert_called_once()
+
+
+@pytest.mark.parametrize("options, motion", [([], True), (["--motion"], True), (["--debug"], False)])
+def test_replay_cli_mode(monkeypatch, tmp_path, episode, options, motion):
+    (tmp_path / "data.json").write_text(json.dumps(episode))
+    run = Mock(return_value=False)
+    monkeypatch.setattr(replay, "replay", run)
+    replay.main([str(tmp_path), *options])
+    assert run.call_args.args[0].motion is motion

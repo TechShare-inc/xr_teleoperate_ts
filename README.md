@@ -242,7 +242,7 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 
 | ⚙️ Parameter  |                        📜 Description                         |
 | :----------: | :----------------------------------------------------------: |
-|  `--motion`  | **Enable motion control mode** When enabled, the teleoperation program can run alongside the robot’s motion control program.In **hand tracking** mode, the [R3 controller](https://www.unitree.com/cn/R3) can be used to control normal robot walking; in **controller tracking** mode, joysticks can also control the robot’s movement.<br />Note: Only `Regular mode` (R1+X) is supported, `Running mode` (R2+A) is not supported. |
+|  `--motion`  | **Enable motion control mode** When enabled, the teleoperation program can run alongside the robot’s motion control program.In **hand tracking** mode, the [R3 controller](https://www.unitree.com/cn/R3) can be used to control normal robot walking; in **controller tracking** mode, H2 joystick control requires `--locomotion`.<br />Note: Only `Regular mode` (R1+X) is supported, `Running mode` (R2+A) is not supported. |
 | `--headless` | **Enable headless mode** For running the program on devices without a display, e.g., the Development Computing Unit (PC2). |
 |   `--sim`    | **Enable [simulation mode](https://github.com/unitreerobotics/unitree_sim_isaaclab)** |
 |   `--ipc`    | **Inter-process communication mode** Allows controlling the xr_teleoperate program’s state via IPC. Suitable for interaction with agent programs. |
@@ -528,9 +528,17 @@ For an existing installation, create `.local/teleop/thor.env` before setup. Only
 
 Setup generates a self-signed certificate only when both default files are absent and no custom paths are configured. Set `TS_THOR_IP` to the headset-facing IPv4 address before first setup. Use the certificate procedure in section 1.1 for headsets requiring a trusted CA. Existing keys and certificates are preserved. If you change addresses, supply a matching pair.
 
+After each reboot run `./ts_teleop doctor thor` before launching cameras. It calls the Thor site script `bash ~/techshare_ws/camera_init.sh` and checks both wrist devices before storing the boot ID in `~/.cache/ts_teleop/camera-boot`. All worktrees for that user share this marker. Doctor skips initialization while the camera service is running. Setup alone does not run this script.
+
 The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates, camera device paths, local addresses, the camera configuration port and the relay's registered Host PC. `WAIT` denotes runtime checks and does not fail installation. A registered host can still be initializing. Wait for Wave ready on the Host PC.
 
 Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
+
+#### H2 controller mode
+
+Leave the whole-body controller active for physical H2 XR and replay. Both default to `--motion` and use `rt/arm_sdk`. They check the reported mode before arm control and never switch modes automatically. An active mode name alone cannot confirm WBC readiness. Only use `--debug` with a robot already prepared for low-level control. Other physical low-level XR paths also require the operator to prepare the mode.
+
+H2 joystick locomotion and the two-stick damping shortcut require `--locomotion` with controller input. The default demo sends no joystick locomotion commands.
 
 #### Direct XR control of Sharpa on H2
 
@@ -602,7 +610,7 @@ episode="teleop/utils/data/pick cube/episode_0000"
 
 `--visualize` opens Rerun offline with images and joint plots. Physical replay waits for **Space** in an interactive terminal. Press **Space** again to pause or resume. **H** ends the run and **Q** exits. At the last frame or on **H** or **Q**, replay waits for Wave standby confirmation before returning the arms home. Unless quitting, it then waits for **Space** to replay the same episode from fresh measurements.
 
-Ctrl+C and faults stop playback without starting a home movement. Wait for cleanup to finish. Replay requests Wave standby when active and closes the H2 DDS channels. Default replay leaves the robot in debug mode and does not maintain a hold after exit. If standby is unconfirmed, check the hardware state before restarting.
+Ctrl+C and faults stop playback without starting a home movement. Wait for cleanup to finish. Replay requests Wave standby when active and closes the H2 DDS channels. Physical H2 replay defaults to `--motion` and releases its arm command weight on exit. Explicit `--debug` requires an existing debug session with no WBC handoff. If standby is unconfirmed, check the hardware state before restarting.
 
 Arm-only playback needs no Wave host. For both hands leave the relay and `./ts_teleop wave` running in standby. The host still initializes MANUS and V4 but uses recorded joint targets during replay. The same `--host IP` override works here.
 
@@ -628,6 +636,7 @@ Recording needs fresh measurements and targets for both configured hands. The de
 >  3. To use motion mode (with `--motion`), ensure the robot is in control mode (via [R3 remote](https://www.unitree.com/R3)).
 >  5. In motion mode:
 >    - Right controller **A** = Exit teleop
+>    - The following joystick actions require `--locomotion` on physical H2.
 >    - Both joysticks pressed = soft emergency stop (switch to damping mode)
 >    - Left joystick = drive directions; 
 >    - right joystick = turning; 

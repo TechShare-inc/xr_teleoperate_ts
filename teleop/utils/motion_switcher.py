@@ -1,36 +1,26 @@
-# for motion switcher
-from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
-# for loco client
-from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
-import time
+"""Inspect the operator-selected robot mode without changing the active controller."""
 
-# MotionSwitcher used to switch mode between debug mode and ai mode
+from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
+
+
 class MotionSwitcher:
     def __init__(self):
         self.msc = MotionSwitcherClient()
         self.msc.SetTimeout(1.0)
         self.msc.Init()
 
-    def Enter_Debug_Mode(self, cancelled=None):
-        try:
-            status, result = self.msc.CheckMode()
-            while result['name']:
-                if cancelled and cancelled():
-                    return None, None
-                self.msc.ReleaseMode()
-                status, result = self.msc.CheckMode()
-                time.sleep(1)
-            return status, result
-        except Exception as e:
-            return None, None
-    
-    def Exit_Debug_Mode(self):
-        try:
-            status, result = self.msc.SelectMode(nameOrAlias='ai')
-            return status, result
-        except Exception as e:
-            return None, None
+    def require_mode(self, motion):
+        status, result = self.msc.CheckMode()
+        name = result.get("name") if isinstance(result, dict) else None
+        if status != 0 or not isinstance(name, str):
+            raise RuntimeError(f"Cannot verify Unitree control mode (status {status}). Check DDS and robot mode.")
+        if motion and not name:
+            raise RuntimeError("No active Unitree motion controller. Confirm WBC is running before retrying.")
+        if not motion and name:
+            raise RuntimeError(f"Unitree controller {name!r} is active. Refusing to take low-level control.")
+        return name or "debug"
+
 
 class LocoClientWrapper:
     def __init__(self):
@@ -43,13 +33,3 @@ class LocoClientWrapper:
     
     def Move(self, vx, vy, vyaw):
         self.client.Move(vx, vy, vyaw, continous_move=False)
-
-if __name__ == '__main__':
-    ChannelFactoryInitialize(1) # 0 for real robot, 1 for simulation
-    ms = MotionSwitcher()
-    status, result = ms.Enter_Debug_Mode()
-    print("Enter debug mode:", status, result)
-    time.sleep(5)
-    status, result = ms.Exit_Debug_Mode()
-    print("Exit debug mode:", status, result)
-    time.sleep(2)

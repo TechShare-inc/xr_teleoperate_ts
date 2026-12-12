@@ -1,6 +1,7 @@
-"""Thor software checks and read-only status for the H2-Plus demo."""
+"""Initialize Thor cameras once per boot and check the H2-Plus demo."""
 
 import argparse
+import fcntl
 import ipaddress
 import json
 import os
@@ -10,6 +11,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,13 +141,51 @@ def relay_host():
             return None
 
 
+def wrist_ready(number):
+    return os.access(f"/dev/video{number}", os.R_OK | os.W_OK)
+
+
+def initialize_cameras(wrists):
+    """Share one successful initialization across this operator's worktrees."""
+    script = Path.home() / "techshare_ws/camera_init.sh"
+    if camera_online():
+        return "camera service already running"
+    if not script.is_file():
+        if not all(map(wrist_ready, wrists)):
+            raise ValueError(f"Missing {script} and wrist devices unavailable")
+        return "wrist devices accessible without site script"
+
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    marker = Path.home() / ".cache/ts_teleop/camera-boot"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with marker.open("a+") as stamp:
+        fcntl.flock(stamp, fcntl.LOCK_EX)
+        stamp.seek(0)
+        if stamp.read().strip() == boot:
+            if not all(map(wrist_ready, wrists)):
+                raise ValueError("Cameras already initialized this boot. Check missing devices and permissions.")
+            return "already initialized this boot"
+        print(f"[Thor] Running bash {script}", flush=True)
+        result = subprocess.run(["bash", str(script)], cwd=script.parent)
+        if result.returncode:
+            raise ValueError(f"{script} exited {result.returncode}. Rerun ./ts_teleop doctor thor.")
+        deadline = time.monotonic() + 10
+        while not all(map(wrist_ready, wrists)):
+            if time.monotonic() >= deadline:
+                raise ValueError("Wrist devices still unavailable after camera_init.sh. Check devices and permissions.")
+            time.sleep(0.2)
+        stamp.seek(0)
+        stamp.truncate()
+        stamp.write(boot)
+    return "initialized this boot"
+
+
 def runtime_status(wrists):
     def status(label, ready):
         print(f"[{'OK' if ready else 'WAIT'}] {label}")
 
     for number in wrists or []:
-        path = Path(f"/dev/video{number}")
-        status(f"Wrist camera {path}", os.access(path, os.R_OK | os.W_OK))
+        status(f"Wrist camera /dev/video{number}", wrist_ready(number))
     addresses = {
         info["local"]: device["ifname"]
         for device in json.loads(run("ip", "-j", "-4", "addr"))
@@ -191,15 +231,17 @@ def main(provision=False):
             print(f"[OK] {label} — {result}")
         return result
 
-    check("Thor", platform_check)
+    thor = check("Thor", platform_check)
     check("System", system_check)
     check("XR, H2 model, Unitree DDS and replay", xr_check)
     wrists = check("Camera environment and wrist IDs", camera_check)
     check("XR certificates", certificates, provision)
+    if not provision and thor and wrists:
+        check("Camera initialization", initialize_cameras, wrists)
     if not provision and shutil.which("ip"):
         check("Runtime checks complete", runtime_status, wrists)
     if failed:
-        print("Check .local/teleop/thor.env and rerun ./ts_teleop setup thor.")
+        print("Resolve the failed checks above, then rerun ./ts_teleop doctor thor.")
     return int(failed)
 
 

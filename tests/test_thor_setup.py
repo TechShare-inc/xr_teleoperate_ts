@@ -35,13 +35,17 @@ def test_wait_does_not_fail_installation(monkeypatch, capsys):
     for name in ("platform_check", "system_check", "xr_check", "certificates"):
         monkeypatch.setattr(doctor, name, lambda *args: "ready")
     monkeypatch.setattr(doctor, "camera_check", lambda: [900, 901])
+    initialized = []
+    monkeypatch.setattr(doctor, "initialize_cameras", lambda ids: initialized.append(ids))
     monkeypatch.setattr(doctor, "run", lambda *args: "[]")
     monkeypatch.setattr(doctor.shutil, "which", lambda cmd: cmd)
     monkeypatch.setattr(doctor.socket, "create_connection", offline)
     assert doctor.main(provision=True) == 0
     assert "WAIT" not in capsys.readouterr().out
+    assert initialized == []
     assert doctor.main() == 0
     assert "[WAIT] Wrist camera /dev/video900" in capsys.readouterr().out
+    assert initialized == [[900, 901]]
     monkeypatch.setattr(doctor, "xr_check", offline)
     assert doctor.main() == 1
     assert "[FAIL] XR" in capsys.readouterr().out
@@ -77,3 +81,43 @@ def test_launchers_select_local_environments_and_overrides(tmp_path):
     assert launch("xr").startswith("custom teleop_hand_and_arm.py")
     assert "--img-server-ip 192.168.125.163" in launch("xr")
     assert launch("replay", "ep").startswith("custom ")
+
+
+@pytest.fixture
+def site_camera(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    script = tmp_path / "techshare_ws/camera_init.sh"
+    script.parent.mkdir()
+    script.write_text("echo init >> calls\n")
+    monkeypatch.setattr(doctor, "camera_online", lambda: False)
+    monkeypatch.setattr(doctor, "wrist_ready", lambda number: True)
+    return script
+
+
+def test_camera_init_once_per_boot_across_worktrees(site_camera, monkeypatch):
+    calls = site_camera.parent / "calls"
+    doctor.initialize_cameras([2, 3])
+    monkeypatch.setattr(doctor, "SITE", site_camera.parent / "other_worktree")
+    doctor.initialize_cameras([2, 3])
+    assert calls.read_text().splitlines() == ["init"]
+    (Path.home() / ".cache/ts_teleop/camera-boot").write_text("old-boot")
+    doctor.initialize_cameras([2, 3])
+    assert calls.read_text().splitlines() == ["init", "init"]
+
+
+def test_camera_init_retries_failure_and_skips_running_service(site_camera, monkeypatch):
+    site_camera.write_text("exit 9\n")
+    with pytest.raises(ValueError, match="exited 9"):
+        doctor.initialize_cameras([2, 3])
+    site_camera.write_text("touch initialized\n")
+    doctor.initialize_cameras([2, 3])
+    assert (site_camera.parent / "initialized").exists()
+    monkeypatch.setattr(doctor, "camera_online", lambda: True)
+    assert "already running" in doctor.initialize_cameras([2, 3])
+
+
+def test_camera_init_waits_for_devices(site_camera, monkeypatch):
+    checks = iter([False, True, True])
+    monkeypatch.setattr(doctor, "wrist_ready", lambda number: next(checks))
+    monkeypatch.setattr(doctor.time, "sleep", lambda _: None)
+    assert doctor.initialize_cameras([2, 3]) == "initialized this boot"

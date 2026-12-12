@@ -306,14 +306,12 @@ def replay(args, actions, stamps):
         ChannelFactoryInitialize(0, networkInterface=args.network_interface)
         if controls.poll():
             return
-        if not args.motion:
-            from teleop.utils.motion_switcher import MotionSwitcher
+        from teleop.utils.motion_switcher import MotionSwitcher
 
-            status, _ = MotionSwitcher().Enter_Debug_Mode(cancelled=controls.poll)
-            if controls.poll():
-                return
-            if status != 0:
-                raise RuntimeError("Could not enter H2 debug mode")
+        active_mode = MotionSwitcher().require_mode(args.motion)
+        print(f"Unitree mode: {active_mode}. No controller switch requested.")
+        if controls.poll():
+            return
         arm = H2_ArmController(motion_mode=args.motion)
         with ExitStack() as shutdown:
             # Hold, stop any active Wave session, then release and close DDS.
@@ -372,9 +370,11 @@ def main(argv=None):
         "--speed", type=float, default=1, help="Playback factor (maximum 1 on hardware)"
     )
     parser.add_argument("--network-interface", help="CycloneDDS network interface")
-    parser.add_argument(
-        "--motion", action="store_true", help="Use rt/arm_sdk instead of debug mode"
-    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--motion", action="store_true", default=True,
+                      help="Use rt/arm_sdk with the existing motion controller (default)")
+    mode.add_argument("--debug", action="store_false", dest="motion",
+                      help="Require operator-selected debug mode before low-level replay")
     args = parser.parse_args(argv)
     if (
         not math.isfinite(args.speed)

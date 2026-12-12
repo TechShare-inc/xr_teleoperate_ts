@@ -45,6 +45,10 @@ Expect both hands to report valid. Keep the directory in place. Recalibrate when
 
 ## Start the demo
 
+**After every Thor reboot**, run `./ts_teleop doctor thor` as the usual operator. It runs `bash ~/techshare_ws/camera_init.sh` once per boot and checks both wrist devices. The script is provided on Thor. A failed initialization can be retried with the same command. Wait for both wrist checks to show `OK`. The camera service and relay can still show `WAIT` before launch.
+
+**Confirm the robot’s whole-body controller (WBC) is active before launching.** Physical H2 XR and replay default to `--motion` and use `rt/arm_sdk`. If the robot is still in debug mode, restore the normal controller using your site procedure first. XR and replay never select or release a robot mode.
+
 Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connects to the same router at `192.168.125.163`. Keep both clocks synchronized for recording. Use one terminal per machine. Start in the checkout root on Thor and in `ts-wave-host/` or the checkout root on the Host PC.
 
 **Launching the Thor session moves the H2 arms to standby during XR initialization, before you press Space.** Clear the workspace and have the robot stop control within reach before starting.
@@ -68,6 +72,16 @@ Complete [direct Wave SDK setup](README.md#direct-xr-control-of-sharpa-on-h2) on
 | Headset hand tracking | `./ts_teleop thor --ee sharpa --input-mode hand --record --task-name demo` |
 
 Thor runs the cameras and XR with the local Wave SDK. No relay, sudo or MANUS service is needed. Use the keys below. Full physical replay of these recordings still uses the Host PC and relay.
+
+### What happens before standby
+
+Physical H2 startup requires a live camera server and fresh frames on enabled ZMQ streams. Direct XR also waits for the selected Wave hands to connect and pass their initial joint checks. Before arm control, XR and replay check that Unitree reports an active motion controller. This check does not verify balance or identify the controller as the site's WBC.
+
+On exit, the application releases its arm command weight and closes DDS. H2 controller input drives the arms and hands by default. Joystick walking and the two-stick damping shortcut require explicit `--locomotion`.
+
+For low-level testing only, `--debug` requires the operator to have already selected debug mode. There is no WBC handoff or continued arm hold after exit in that mode.
+
+On Jetson the camera process uses the available CPU cores by default. For camera troubleshooting run `./ts_teleop camera` separately. A GStreamer timeout reports the affected camera and wrist warmup progress. Use `./ts_teleop camera --affinity` to test the previous CPU 0–2 setting.
 
 ### Thor keyboard controls
 

@@ -688,7 +688,7 @@ class ZMQ_Requester:
     # --------------------------------------------------------
     # public api
     # --------------------------------------------------------
-    def request(self) -> Optional[Dict[str, Any]]:
+    def request(self, *, allow_cached=True) -> Optional[Dict[str, Any]]:
         cam_config = None
         try:
             msg = b"GET_DATA"
@@ -702,7 +702,7 @@ class ZMQ_Requester:
                     with open(CONFIG_CLIENT_PATH, "w") as f:
                         yaml.safe_dump(cam_config, f, sort_keys=False, allow_unicode=True)
                     logger.info(f"Saved camera config to local {CONFIG_CLIENT_PATH}")
-            else:
+            elif allow_cached:
                 logger.warning(f"Request to {self._host}:{self._port} timed out or no response, using local config.")
                 cam_config = get_local_config()
             return cam_config
@@ -884,7 +884,7 @@ class RightWristImageClient:
 # image client
 # ========================================================
 class ImageClient:
-    def __init__(self, host="192.168.123.164", request_port=60000, request_bgr: bool = False):
+    def __init__(self, host="192.168.123.164", request_port=60000, request_bgr: bool = False, *, require_live=False):
         """
         Args:
             server_address:   IP address of image host server
@@ -902,10 +902,10 @@ class ImageClient:
             # subscriber and requester setup
             self._subscriber_manager = ZMQ_SubscriberManager.get_instance()
             self._requester  = ZMQ_Requester(self._host, self._request_port)
-            self._cam_config = self._requester.request()
+            self._cam_config = self._requester.request(allow_cached=not require_live)
 
             if self._cam_config is None:
-                raise RuntimeError("Failed to get camera configuration.")
+                raise RuntimeError(f"No camera configuration from {host}:{request_port}. Check the camera server.")
 
             if self._cam_config['head_camera']['enable_zmq']:
                 self._subscriber_manager.subscribe(self._host, self._cam_config['head_camera']['zmq_port'], request_bgr=self._request_bgr)
@@ -930,6 +930,17 @@ class ImageClient:
     # --------------------------------------------------------
     def get_cam_config(self):
         return self._cam_config
+
+    def missing_streams(self):
+        """Subscribers automatically expire stale frames, including after disconnect."""
+        return [
+            name for name, read in (
+                ("head_camera", self.get_head_frame),
+                ("left_wrist_camera", self.get_left_wrist_frame),
+                ("right_wrist_camera", self.get_right_wrist_frame),
+            )
+            if self._cam_config[name]["enable_zmq"] and not read().jpg
+        ]
 
     def get_head_frame(self, *, request_bgr=False):
         """Allow local rendering or stereo splitting without decoding the wrists."""

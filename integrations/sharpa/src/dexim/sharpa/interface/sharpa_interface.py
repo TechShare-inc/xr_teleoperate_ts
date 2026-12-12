@@ -355,7 +355,9 @@ class SharpaInterface:
                 f"joint position exceeds configured model limits: feedback for "
                 f"{self.model.names[index]} was {q[index]:.4f} rad "
                 f"(bounds {self.model.lower[index]:.4f} to {self.model.upper[index]:.4f} rad, "
-                f"feedback tolerance {tolerance:.4f} rad)"
+                f"feedback tolerance {tolerance:.4f} rad), "
+                f"{np.degrees(excess[index]):.2f} degrees outside range"
+                + ("" if self._armed else " before enabling. Check the resting pose and device profile.")
             )
         if token != self._sample_token or self._state is None:
             self._sample_token, self._sample_at = token, now

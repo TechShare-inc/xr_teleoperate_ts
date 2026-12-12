@@ -60,7 +60,7 @@ def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
     )
 
     switcher = sys.modules["teleop.utils.motion_switcher"].MotionSwitcher.return_value
-    switcher.Enter_Debug_Mode.return_value = (0, None)
+    switcher.require_mode.return_value = "normal"
     ipc = sys.modules["teleop.utils.ipc"].IPC_Server
 
     def start():
@@ -74,6 +74,7 @@ def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
     ik = sys.modules["teleop.robot_control.robot_arm_ik"].H2_ArmIK.return_value
     ik.solve_ik.return_value = (np.arange(14) + 1, np.zeros(14))
     camera = sys.modules["teleimager.image_client"].ImageClient.return_value
+    camera.missing_streams.return_value = []
     camera.get_cam_config.return_value = {
         "head_camera": {
             "enable_zmq": True,
@@ -105,7 +106,7 @@ def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path):
             ipc.call_args.kwargs["on_press"]("q")
         right.recording_positions.return_value = ([3] * 22, [])
         return SimpleNamespace(
-            left_wrist_pose=None, right_wrist_pose=None, motion_data_ready=True
+            left_wrist_pose=None, right_wrist_pose=None, motion_data_ready=True, right_ctrl_aButton=False
         )
 
     sys.modules[

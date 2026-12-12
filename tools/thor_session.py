@@ -23,7 +23,12 @@ def report(message):
 def failure(name, log, reason):
     with log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - 4096))
-        tail = stream.read().decode(errors="replace").splitlines()[-8:]
+        lines = stream.read().decode(errors="replace").splitlines()
+        tail = lines[-8:]
+        for line in reversed(lines[:-8]):
+            if "ERROR:" in line:
+                tail.insert(0, line)
+                break
     return RuntimeError(f"{name} {reason}. See {log}\n" + "\n".join(tail))
 
 

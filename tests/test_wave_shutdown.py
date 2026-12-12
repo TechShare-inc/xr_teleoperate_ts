@@ -30,6 +30,7 @@ def xr(monkeypatch):
     writer.return_value.error = writer.return_value.incomplete_reason = None
     metadata = sys.modules["teleop.utils.wave_recording"].wave_metadata
     camera = sys.modules["teleimager.image_client"].ImageClient.return_value
+    camera.missing_streams.return_value = []
     ipc = sys.modules["teleop.utils.ipc"].IPC_Server
     ik = sys.modules["teleop.robot_control.robot_arm_ik"].H2_ArmIK.return_value
     ik.solve_ik.return_value = np.zeros(14), np.zeros(14)
@@ -45,7 +46,7 @@ def xr(monkeypatch):
         "right": ("tcp://host:5557", "sharpa-right"),
     }
 
-    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False, direct=False):
+    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False, direct=False, debug=False):
         def start():
             press = ipc.call_args.kwargs["on_press"]
             press("r")
@@ -53,7 +54,9 @@ def xr(monkeypatch):
                 press("s")
 
         ipc.return_value.start.side_effect = start
-        argv = [str(script), "--arm", "H2", "--ee", "sharpa_wave", "--motion", "--ipc"]
+        argv = [str(script), "--arm", "H2", "--ee", "sharpa_wave", "--ipc"]
+        if debug:
+            argv.append("--debug")
         if direct:
             argv[4] = "sharpa"
         if keyboard:
@@ -73,6 +76,9 @@ def xr(monkeypatch):
         if expect_arm:
             arm.assert_called_once()
             assert arm.call_args.kwargs["start_at_home"] is True
+            assert arm.call_args.kwargs["motion_mode"] is not debug
+            sys.modules["teleop.utils.motion_switcher"].LocoClientWrapper.assert_not_called()
+            arm.return_value.close.assert_called_once()
         else:
             arm.assert_not_called()
         if not remote and not direct:
@@ -86,7 +92,7 @@ def xr(monkeypatch):
 
 def test_wave_startup_failure_skips_homing(xr):
     xr.telemetry.side_effect = ImportError("missing Wave dependency")
-    assert xr.run(record=True) == 1
+    assert xr.run(record=True, expect_arm=False) == 1
     xr.telemetry.assert_called_once()
 
 
@@ -375,3 +381,50 @@ def test_home_while_waiting_for_motion_and_quit_during_return(xr):
     remote.standby.assert_called_once_with(neutral=False)
     xr.arm.ctrl_dual_arm_go_home.assert_called_once_with(release=False)
     remote.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["config", "wave", "stream", "mode"])
+def test_h2_startup_failure_before_arms(xr, failure):
+    switcher = sys.modules["teleop.utils.motion_switcher"].MotionSwitcher
+    service = sys.modules["teleop.robot_control.wave_session"].SharpaXRSession
+    client = sys.modules["teleimager.image_client"].ImageClient
+    if failure == "config":
+        client.side_effect = RuntimeError("No camera configuration")
+    elif failure == "wave":
+        service.return_value.wait_ready.side_effect = RuntimeError("left_thumb_CMC_AA outside range")
+    elif failure == "stream":
+        xr.camera.missing_streams.side_effect = RuntimeError("left_wrist_camera unavailable")
+    else:
+        switcher.return_value.require_mode.side_effect = RuntimeError("Wrong mode")
+    assert xr.run(False, direct=True, debug=True, expect_arm=False) == 1
+    assert client.call_args.kwargs["require_live"]
+    if failure != "mode":
+        switcher.assert_not_called()
+    if failure != "config":
+        service.return_value.close.assert_called_once()
+        xr.camera.close.assert_called_once()
+    else:
+        service.assert_not_called()
+    xr.arm.ctrl_dual_arm_go_home.assert_not_called()
+
+
+def test_direct_debug_order_and_cleanup(xr):
+    events = []
+    service = sys.modules["teleop.robot_control.wave_session"].SharpaXRSession.return_value
+    switcher = sys.modules["teleop.utils.motion_switcher"].MotionSwitcher.return_value
+    service.wait_ready.side_effect = lambda *a, **kw: events.append("hands")
+    xr.camera.missing_streams.side_effect = lambda: events.append("frames") or []
+    switcher.require_mode.side_effect = lambda motion: events.append("debug") or "debug"
+    service.check.side_effect = RuntimeError("lost hands")
+    xr.arm.close.side_effect = lambda: events.append("closed")
+    assert xr.run(False, direct=True, debug=True) == 1
+    assert events == ["hands", "frames", "debug", "closed"]
+    xr.arm.ctrl_dual_arm_go_home.assert_not_called()
+    switcher.require_mode.assert_called_once_with(False)
+
+
+def test_default_motion_does_not_fall_back_to_debug(xr):
+    switcher = sys.modules["teleop.utils.motion_switcher"].MotionSwitcher.return_value
+    switcher.require_mode.side_effect = RuntimeError("No active Unitree motion controller")
+    assert xr.run(False, direct=True, expect_arm=False) == 1
+    switcher.require_mode.assert_called_once_with(True)

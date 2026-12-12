@@ -24,6 +24,8 @@ def receive_message(connection):
 
 HEARTBEAT_INTERVAL = 0.2
 HEARTBEAT_TIMEOUT = 2.0
+# Allow blocking H2 mode selection and DDS setup only before the first start.
+STARTUP_HEARTBEAT_TIMEOUT = 15.0
 
 
 def wave_topics(node_id):
@@ -110,6 +112,16 @@ class WaveSession:
             self.samples.latest = message["sample"]
             self.pending_sample = False
 
+    def wait_ready(self, cancelled, timeout):
+        deadline = time.monotonic() + timeout
+        while self.side is None and not cancelled():
+            self.check()
+            if self.side is not None:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Local Wave service did not reach standby")
+            time.sleep(0.02)
+
     def start(self):
         if self.side is None or self.started:
             raise RuntimeError("Wave must be ready and can only be started once")
@@ -172,6 +184,9 @@ class SharpaXRSession(WaveSession):
         self.xr_seen = False
         self.tracking = False
         env = dict(os.environ)
+        # A shared Conda environment may point at a different worktree.
+        source = Path(__file__).resolve().parents[2] / "integrations/sharpa/src"
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(source), env.get("PYTHONPATH"))))
         libraries = str(Path(sdk_root).resolve() / "lib")
         if env.get("LD_LIBRARY_PATH"):
             libraries += os.pathsep + env["LD_LIBRARY_PATH"]

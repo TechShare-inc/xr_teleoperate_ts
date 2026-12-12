@@ -1593,7 +1593,7 @@ class H2_ArmController:
             if thread.is_alive():
                 raise RuntimeError(f"H2 DDS thread did not stop: {thread.name}")
             channel.Close()
-        logger_mp.info("H2 replay DDS publisher and subscriber closed.")
+        logger_mp.info("H2 DDS publisher and subscriber closed.")
 
     def hold_current_pose(self):
         with self.ctrl_lock:

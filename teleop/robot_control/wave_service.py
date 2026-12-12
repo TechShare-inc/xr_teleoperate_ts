@@ -17,6 +17,7 @@ from pathlib import Path
 
 from wave_session import (
     HEARTBEAT_TIMEOUT,
+    STARTUP_HEARTBEAT_TIMEOUT,
     WaveSamples,
     receive_message,
     send_message,
@@ -41,6 +42,7 @@ def run(connection, config):
     runtime_dir = None
     node_ready = queue.Queue()
     failure = None
+    started_at = None
     last_heartbeat = time.monotonic()
 
     def commands():
@@ -54,7 +56,8 @@ def run(connection, config):
         if "shutdown" in received:
             return received
         now = time.monotonic()
-        if now - last_heartbeat >= HEARTBEAT_TIMEOUT:
+        timeout = STARTUP_HEARTBEAT_TIMEOUT if started_at is None else HEARTBEAT_TIMEOUT
+        if now - last_heartbeat >= timeout:
             raise TimeoutError("XR heartbeat lost")
         if "heartbeat" in received:
             last_heartbeat = now
@@ -166,7 +169,6 @@ def run(connection, config):
             controller = threading.Thread(target=control_node, daemon=True)
             controller.start()
             subscribed = standby = ready = False
-            started_at = None
             samples = WaveSamples()
             ready_deadline = time.monotonic() + 20
             first_action_deadline = None

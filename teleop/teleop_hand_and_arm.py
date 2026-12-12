@@ -202,7 +202,13 @@ if __name__ == '__main__':
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
     # mode flags
-    parser.add_argument('--motion', action = 'store_true', help = 'Enable motion control mode')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--motion", action="store_true", default=None,
+                      help="Use the active motion controller (default for physical H2)")
+    mode.add_argument("--debug", dest="motion", action="store_false",
+                      help="Use low-level commands only if the operator already selected debug mode")
+    parser.add_argument("--locomotion", action="store_true",
+                        help="Enable H2 joystick locomotion with controller input and --motion")
     parser.add_argument('--headless', action='store_true', help='Enable headless mode (no display)')
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
@@ -217,6 +223,11 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.input_mode is None:
         args.input_mode = "controller" if args.ee in ("sharpa_wave", "sharpa") else "hand"
+    live_h2 = args.arm == "H2" and not args.sim
+    if args.motion is None:
+        args.motion = live_h2
+    if args.locomotion and not (args.arm == "H2" and args.motion and args.input_mode == "controller"):
+        parser.error("--locomotion requires H2 controller input in motion mode.")
     logger_mp.debug(f"args: {args}")
 
     if args.ee == "dex1_internal" and args.motion:
@@ -268,6 +279,8 @@ if __name__ == '__main__':
     recorder = None
     wave_telemetry = {}
     exit_status = 0
+    arm_ctrl = img_client = tv_wrapper = None
+    loco_wrapper = None
     try:
         # setup dds communication domains id
         if args.sim:
@@ -289,7 +302,7 @@ if __name__ == '__main__':
             listen_keyboard_thread.start()
 
         # image client
-        img_client = ImageClient(host=args.img_server_ip, request_bgr=False)
+        img_client = ImageClient(host=args.img_server_ip, request_bgr=False, require_live=live_h2)
         camera_config = img_client.get_cam_config()
         logger_mp.debug(f"Camera config: {camera_config}")
         xr_need_local_img = not (args.display_mode == 'pass-through' or camera_config['head_camera']['enable_webrtc'])
@@ -320,15 +333,59 @@ if __name__ == '__main__':
                 args.wave_endpoint, args.wave_node_id = wave_endpoints["left"]
                 args.wave_right_endpoint, args.wave_right_node_id = wave_endpoints["right"]
 
-        # motion mode (G1: Regular mode R1+X, not Running mode R2+A)
-        if args.motion:
-            if args.input_mode == "controller":
-                loco_wrapper = LocoClientWrapper()
-        else:
-            motion_switcher = MotionSwitcher()
-            status, result = motion_switcher.Enter_Debug_Mode()
-            logger_mp.info(f"Enter debug mode: {'Success' if status == 0 else 'Failed'}")
+        if args.arm == "H2":
+            arm_ik = H2_ArmIK()
 
+        # Connect disarmed hands before changing robot mode.
+        if args.ee == "sharpa":
+            from teleop.robot_control.wave_session import SharpaXRSession
+
+            wave_venv = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
+            wave_python = args.wave_python or (
+                wave_venv if os.path.isfile(wave_venv) else sys.executable
+            )
+            sides = ("left", "right") if args.sharpa_side == "both" else (args.sharpa_side,)
+
+            def open_direct_wave():
+                return SharpaXRSession(
+                    wave_python, args.sharpa_sdk_root, sides, args.input_mode, simulation=args.sim
+                )
+
+            wave = open_direct_wave()
+        elif args.ee == "sharpa_wave":
+            from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
+            if wave_endpoints:
+                for side, (endpoint, node_id) in wave_endpoints.items():
+                    wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
+            elif local_manus:
+                wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
+
+        if wave is not None:
+            logger_mp.info("Waiting for local Wave standby before arm control.")
+            wave.wait_ready(lambda: STOP, timeout=30 if direct_xr else 60)
+            if not STOP:
+                logger_mp.info("Local Wave service ready.")
+
+        if live_h2:
+            # TeleImager can answer configuration requests before wrist warmup finishes.
+            deadline = time.monotonic() + 15
+            while not STOP and (missing := img_client.missing_streams()):
+                if wave is not None:
+                    wave.check()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"No live camera frames from {', '.join(missing)}. Check camera logs.")
+                time.sleep(0.05)
+        if STOP:
+            raise KeyboardInterrupt
+
+        if not args.sim and (live_h2 or not args.motion):
+            active_mode = MotionSwitcher().require_mode(args.motion)
+            logger_mp.info(f"Unitree mode: {active_mode}. No controller switch requested.")
+        if args.motion and args.input_mode == "controller" and (not live_h2 or args.locomotion):
+            loco_wrapper = LocoClientWrapper()
+
+        if STOP:
+            raise KeyboardInterrupt
         xr_motion_data_ready = Value('b', False, lock=True)        # [input] whether XR hand/controller motion data has arrived
 
         if args.ee == "dex1_internal":
@@ -358,7 +415,6 @@ if __name__ == '__main__':
             arm_ik = H1_ArmIK()
             arm_ctrl = H1_ArmController(simulation_mode=args.sim)
         elif args.arm == "H2":
-            arm_ik = H2_ArmIK()
             logger_mp.info("H2 arms moving to standby before XR tracking starts.")
             arm_ctrl = H2_ArmController(
                 motion_mode=args.motion, simulation_mode=args.sim, start_at_home=True
@@ -370,29 +426,8 @@ if __name__ == '__main__':
             arm_ik = R1_A7_ArmIK()
             arm_ctrl = R1_A7_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
 
-        # end-effector
-        if args.ee == "sharpa":
-            from teleop.robot_control.wave_session import SharpaXRSession
-
-            wave_venv = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
-            wave_python = args.wave_python or (
-                wave_venv if os.path.isfile(wave_venv) else sys.executable
-            )
-            sides = ("left", "right") if args.sharpa_side == "both" else (args.sharpa_side,)
-            def open_direct_wave():
-                return SharpaXRSession(
-                    wave_python, args.sharpa_sdk_root, sides, args.input_mode, simulation=args.sim
-                )
-
-            wave = open_direct_wave()
-        elif args.ee == "sharpa_wave":
-            from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
-            if wave_endpoints:
-                for side, (endpoint, node_id) in wave_endpoints.items():
-                    wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
-            elif local_manus:
-                wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
-        elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
+        # Other end effectors
+        if args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
             from teleop.robot_control.robot_hand_unitree import Dex3_1_Controller
@@ -478,7 +513,7 @@ if __name__ == '__main__':
         phase = "standby"
         show_controls()
         logger_mp.info("Keep clear. Standby and normal exit can move the robot.")
-        READY = wave is None
+        READY = wave is None or wave.side is not None
         head_img = left_wrist_img = right_wrist_img = None
         while not STOP:
             if wave is not None:
@@ -495,7 +530,7 @@ if __name__ == '__main__':
                 RECORD_TOGGLE = False
                 if RECORD_RUNNING:
                     save_recording()
-                if args.motion and args.input_mode == "controller":
+                if loco_wrapper is not None:
                     loco_wrapper.Move(0.0, 0.0, 0.0)
                 if action == "home":
                     logger_mp.info("Returning Wave hands to standby.")
@@ -565,8 +600,8 @@ if __name__ == '__main__':
                         controls = tv_wrapper.get_tele_data()
                         if controls.right_ctrl_aButton:
                             STOP = True
-                        if controls.left_ctrl_thumbstick and controls.right_ctrl_thumbstick:
-                            loco_wrapper.Damp()
+                        if loco_wrapper is not None and controls.left_ctrl_thumbstick and controls.right_ctrl_thumbstick:
+                            loco_wrapper.Enter_Damp_Mode()
                     if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
                         head_img = img_client.get_head_frame(request_bgr=decode_head)
                         if head_img is not None and head_img.bgr is not None:
@@ -696,10 +731,10 @@ if __name__ == '__main__':
                     if wave_keyboard:
                         break
                 # command robot to enter damping mode. soft emergency stop function
-                if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
-                    loco_wrapper.Damp()
+                if loco_wrapper is not None and tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
+                    loco_wrapper.Enter_Damp_Mode()
                 # https://github.com/unitreerobotics/xr_teleoperate/issues/135, control, limit velocity to within 0.3
-                if phase == "tracking":
+                elif loco_wrapper is not None and phase == "tracking":
                     loco_wrapper.Move(-tele_data.left_ctrl_thumbstickValue[1] * 0.3,
                                       -tele_data.left_ctrl_thumbstickValue[0] * 0.3,
                                       -tele_data.right_ctrl_thumbstickValue[0] * 0.3)
@@ -894,7 +929,7 @@ if __name__ == '__main__':
         session_failure = f"XR session failed: {exc}"
         import traceback
         logger_mp.error(traceback.format_exc())
-        if args.ee in ("sharpa_wave", "sharpa"):
+        if live_h2 or args.ee in ("sharpa_wave", "sharpa"):
             exit_status = 1
     finally:
         wave_stopped = False
@@ -904,7 +939,7 @@ if __name__ == '__main__':
         if wave is not None:
             try:
                 wave_stopped = wave.close()
-                if not wave_stopped:
+                if not wave_stopped and session_failure is None:
                     raise RuntimeError("Local Wave service exited with an error")
             except Exception as exc:
                 logger_mp.error(f"Wave shutdown failed: {exc}")
@@ -925,22 +960,33 @@ if __name__ == '__main__':
                 exit_status = 1
         for reader in wave_telemetry.values():
             reader.close()
-        if args.ee not in ("sharpa_wave", "sharpa") or (
+        should_home = args.ee not in ("sharpa_wave", "sharpa") or (
             args.arm == "H2" and STOP and session_failure is None and wave_stopped and not returned_home
-        ):
+        )
+        homed = False
+        if arm_ctrl is not None and should_home:
             try:
-                if arm_ctrl.ctrl_dual_arm_go_home() is False:
+                homed = arm_ctrl.ctrl_dual_arm_go_home() is not False
+                if not homed:
                     logger_mp.error("H2 home position was not confirmed.")
                     exit_status = 1
             except Exception as e:
                 logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
                 exit_status = 1
-        elif returned_home and args.motion and STOP:
+        if args.arm == "H2" and arm_ctrl is not None:
+            if args.motion and not homed:
+                try:
+                    arm_ctrl.release_motion_control()
+                except Exception as exc:
+                    logger_mp.error(f"Failed to release H2 motion control: {exc}")
+                    exit_status = 1
             try:
-                arm_ctrl.release_motion_control()
+                arm_ctrl.close()
             except Exception as exc:
-                logger_mp.error(f"Failed to release H2 motion control: {exc}")
+                logger_mp.error(f"Failed to close H2 DDS: {exc}")
                 exit_status = 1
+        if live_h2 and arm_ctrl is not None and not args.motion:
+            logger_mp.warning("H2 remains in operator-selected debug mode. No WBC handoff.")
 
         try:
             if args.ipc:
@@ -958,17 +1004,10 @@ if __name__ == '__main__':
             logger_mp.error(f"Failed to close image client: {e}")
 
         try:
-            tv_wrapper.close()
+            if tv_wrapper is not None:
+                tv_wrapper.close()
         except Exception as e:
             logger_mp.error(f"Failed to close televuer wrapper: {e}")
-
-        try:
-            if not args.motion:
-                pass
-                # status, result = motion_switcher.Exit_Debug_Mode()
-                # logger_mp.info(f"Exit debug mode: {'Success' if status == 3104 else 'Failed'}")
-        except Exception as e:
-            logger_mp.error(f"Failed to exit debug mode: {e}")
 
         try:
             if args.sim:

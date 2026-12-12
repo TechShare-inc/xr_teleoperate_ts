@@ -121,3 +121,52 @@ def test_gstreamer_wrist_stall(client, monkeypatch):
                 thread.join(timeout=2)
     finally:
         camera.release()
+
+
+def test_live_request_never_reads_cache(client, monkeypatch):
+    from unittest.mock import Mock
+
+    cache = Mock(return_value={"old": True})
+    monkeypatch.setattr(client, "get_local_config", cache)
+    request = client.ZMQ_Requester.__new__(client.ZMQ_Requester)
+    request._host, request._port = "localhost", 60000
+    request._socket = Mock()
+    request._poller = Mock()
+    request._poller.poll.return_value = []
+    assert request.request(allow_cached=False) is None
+    cache.assert_not_called()
+    assert request.request() == {"old": True}
+
+
+def test_missing_camera_streams(client):
+    camera = client.ImageClient.__new__(client.ImageClient)
+    camera._cam_config = {
+        "head_camera": {"enable_zmq": True},
+        "left_wrist_camera": {"enable_zmq": True},
+        "right_wrist_camera": {"enable_zmq": False},
+    }
+    camera.get_head_frame = lambda: SimpleNamespace(jpg=b"jpeg")
+    camera.get_left_wrist_frame = lambda: SimpleNamespace(jpg=None)
+    assert camera.missing_streams() == ["left_wrist_camera"]
+
+
+def test_wrist_timeout_includes_warmup_progress(client):
+    from unittest.mock import Mock
+
+    pytest.importorskip("aiortc")
+    from teleimager.image_server import GStreamerCamera, ImageServer
+
+    camera = Mock(spec=GStreamerCamera)
+    camera._warmup_total, camera._warmup_frames = 90, 19
+    camera.wait_until_ready.return_value = False
+    server = ImageServer.__new__(ImageServer)
+    server._cameras = {"left_wrist_camera": camera}
+    server._isaacsim_enable = False
+    server._publisher_threads = []
+    server._stop_event = threading.Event()
+    server._update_frames = Mock()
+    server._clean_up = Mock()
+    with pytest.raises(RuntimeError, match="left_wrist_camera.*15s.*71/90"):
+        server.start()
+    camera.wait_until_ready.assert_called_once_with(timeout=15.0)
+    server._clean_up.assert_called_once()
