@@ -80,6 +80,28 @@ Wait for the saved frame count and file path before starting another episode. Ep
 
 Append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22 zero-radian targets) when starting from standby and before disabling on a normal **H** or **Q**. Pause and resume skip this motion. Velocity limits still apply. SDK acknowledgement confirms the target only. Registration, replay, faults and lost connections skip this return.
 
+## Replay an episode on Thor
+
+Exit XR first. For both hands, keep the Thor relay and Host PC `./ts_teleop wave` running in standby. Use an interactive terminal in the Thor checkout. Choose an existing episode and the H2 DDS interface for your setup.
+
+```bash
+episode="teleop/utils/data/h2_sharpa_demo/episode_0002"
+./ts_teleop replay "$episode" --speed 0.5 --network-interface eth10
+```
+
+**Space starts physical motion.** Replay approaches the first frame from measured positions on every run.
+
+| Key or event | Replay behavior |
+|---|---|
+| Space | Start from standby, pause, or resume. During pause, arms and hands keep their last targets and Wave motors stay enabled. |
+| H or last frame | Request Wave standby, then return the arms home and wait for Space to replay the same episode. |
+| Q | Finish the same return and exit. In standby, exit immediately. During return, wait for it to finish. |
+| ? | Show playback state, frame and keys. |
+
+If Wave standby is unconfirmed, replay skips homing and reports an error. Ctrl+C interrupts playback or homing and requests cleanup. Wait for shutdown to finish. Use **Q** for a normal exit.
+
+Add `--arm-only` to move only the arms without a Wave host. For offline inspection without robot control, run `./ts_teleop replay "$episode" --visualize`.
+
 ## Check recording without motion
 
 With only the camera service running, use `./ts_teleop check-recording` on Thor. It writes five seconds of three-camera JPEGs at 30 Hz to a temporary folder on the episode filesystem, checks the saved images, and removes the test files. It does not connect to the robot or Wave.

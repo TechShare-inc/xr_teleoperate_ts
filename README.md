@@ -545,7 +545,7 @@ Run each command from the repository root in its own terminal. Start the relay a
 | Thor | `./ts_teleop camera` | Start the head and wrist cameras. Wait for all three to report ready. |
 | Thor | `./ts_teleop xr --record` | Discover the host, initialize XR and enable recording. Omit `--record` for tracking alone. |
 
-For the H2 remote Wave demo, use the [Thor keyboard controls](QUICKSTART.md#thor-keyboard-controls). Update both machines and restart the Host PC service first. Launching XR moves the H2 arms to standby. **Space** starts or pauses tracking. **R** toggles recording. **H** returns to standby and **Q** exits XR. Both save an active recording and wait for Wave standby confirmation before returning the arms home. A lost session or unconfirmed stop skips this return. Replay starts from the measured arm pose and has no automatic return home.
+For the H2 remote Wave demo, use the [Thor keyboard controls](QUICKSTART.md#thor-keyboard-controls). Update both machines and restart the Host PC service first. Launching XR moves the H2 arms to standby. **Space** starts or pauses tracking. **R** toggles recording. **H** returns to standby and **Q** exits XR. Both save an active recording and wait for Wave standby confirmation before returning the arms home. A lost session or unconfirmed stop skips this return. See [replay controls](QUICKSTART.md#replay-an-episode-on-thor) for playback and automatic return.
 
 Thor owns the session, arm IK, cameras and dataset. Use XR controllers for wrist tracking by default or `--input-mode hand` for optical hand tracking. The Host PC keeps the glove-to-hand loop local. It acknowledges episode boundaries and streams joint measurements and accepted targets. Only Thor writes the episode.
 
@@ -572,7 +572,11 @@ episode="teleop/utils/data/pick cube/episode_0000"
 ./ts_teleop replay "$episode" --speed 0.5
 ```
 
-`--visualize` opens Rerun offline with images and joint plots. The other commands request **physical motion** after confirmation. Press Ctrl+C once and wait for shutdown. Replay stops advancing targets, requests standby from the Wave host when connected, and closes the H2 DDS channels. Default replay leaves the robot in debug mode. It does not home the arms or maintain a hold after the process exits. If standby is unconfirmed, check the hardware state before restarting. Arm-only playback needs no Wave host. For both hands leave the relay and `./ts_teleop wave` running in standby. The host still initializes MANUS and V4 but uses recorded joint targets during replay. The same `--host IP` override works here.
+`--visualize` opens Rerun offline with images and joint plots. Physical replay waits for **Space** in an interactive terminal. Press **Space** again to pause or resume. **H** ends the run and **Q** exits. At the last frame or on **H** or **Q**, replay waits for Wave standby confirmation before returning the arms home. Unless quitting, it then waits for **Space** to replay the same episode from fresh measurements.
+
+Ctrl+C and faults stop playback without starting a home movement. Wait for cleanup to finish. Replay requests Wave standby when active and closes the H2 DDS channels. Default replay leaves the robot in debug mode and does not maintain a hold after exit. If standby is unconfirmed, check the hardware state before restarting.
+
+Arm-only playback needs no Wave host. For both hands leave the relay and `./ts_teleop wave` running in standby. The host still initializes MANUS and V4 but uses recorded joint targets during replay. The same `--host IP` override works here.
 
 Hardware replay rejects incomplete episodes, approaches the first target from measured positions and follows frame timestamps at up to original speed. Older recordings with no frame timestamps use their nominal frequency. The H2 controller applies its velocity limits and recomputes gravity compensation. The hands receive recorded targets at XR frame timing with interpolation. This reproduces the sampled actions approximately. It cannot recover intermediate hand commands or the original low-level arm commands.
 

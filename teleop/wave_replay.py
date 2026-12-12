@@ -3,7 +3,6 @@
 import argparse
 import json
 import math
-import signal
 import time
 from contextlib import ExitStack
 from itertools import pairwise
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from teleop.utils.replay_controls import keyboard
 from teleop.utils.wave_recording import AXES, H2_ARM_AXES
 
 SIDES = ("left", "right")
@@ -137,7 +137,7 @@ def measured_hands(remote, cancelled):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if cancelled():
-                raise KeyboardInterrupt
+                return None
             remote.tick()
             left, right = [reader.recording_positions()[0] for reader in readers]
             if left and right:
@@ -148,42 +148,62 @@ def measured_hands(remote, cancelled):
     )
 
 
-def play(arm, dynamics, remote, actions, stamps, speed, cancelled):
-    if cancelled():
-        raise KeyboardInterrupt
+def play(arm, dynamics, remote, actions, stamps, speed, controls):
     current = arm.get_current_dual_arm_q()
     if remote is not None:
-        left, right = measured_hands(remote, cancelled)
-        if cancelled():
-            raise KeyboardInterrupt
+        hands = measured_hands(remote, controls.poll)
+        if hands is None or controls.poll():
+            return False
         arm.check_replay()
-        remote.replay_start(left, right, cancelled=cancelled)
-        if cancelled():
-            raise KeyboardInterrupt
-        current = np.concatenate((current, left, right))
+        remote.replay_start(*hands, cancelled=controls.poll)
+        if controls.poll():
+            return True
+        current = np.concatenate((current, *hands))
 
+    controls.phase = "playing"
+    controls.status()
+    deadline = time.monotonic()
     start_q = current[:14]
     requested = measured = 0.0
     try:
-        for q in _steps(current, actions, stamps, speed):
-            if cancelled():
-                raise KeyboardInterrupt
+        for index, delay, q in _steps(current, actions, stamps, speed):
+            deadline += delay
+            time.sleep(max(0, deadline - time.monotonic()))
+            if controls.poll():
+                break
+            if controls.phase == "paused":
+                # Both publishers retain the last target. Freeze the replay clock.
+                paused_at = time.monotonic()
+                while controls.phase == "paused":
+                    arm.check_replay()
+                    if remote is not None:
+                        remote.tick()
+                    time.sleep(0.03)
+                    if controls.poll():
+                        break
+                if controls.quit or controls.phase == "homing":
+                    break
+                deadline += time.monotonic() - paused_at
             arm.check_replay()
             tau = dynamics(q[:14])
-            if cancelled():
+            if controls.interrupted:
                 raise KeyboardInterrupt
             if remote is not None:
                 remote.replay_target(q[14:36].tolist(), q[36:].tolist())
-            if cancelled():
+            if controls.interrupted:
                 raise KeyboardInterrupt
+            controls.frame = index + 1
             arm.ctrl_dual_arm(q[:14], tau)
             requested = max(requested, np.max(np.abs(q[:14] - start_q)))
             feedback = arm.get_current_dual_arm_q()
             measured = max(measured, np.max(np.abs(feedback - start_q)))
-        time.sleep(0.05)
-        arm.check_replay()
-        if remote is not None:
-            remote.tick()
+        else:
+            time.sleep(0.05)
+            arm.check_replay()
+            if remote is not None:
+                remote.tick()
+            print("Episode complete.", flush=True)
+        return True
     finally:
         print(
             f"H2 peak joint displacement from start: requested {requested:.3f} rad, "
@@ -195,7 +215,6 @@ def play(arm, dynamics, remote, actions, stamps, speed, cancelled):
 def _steps(current, actions, stamps, speed):
     # Ease into frame zero, then interpolate long frame gaps at reduced playback speed.
     approach = max(2.0, 1.5 * np.max(np.abs(actions[0] - current)))
-    start = time.monotonic()
     previous = current
     for index, target in enumerate(actions):
         duration = (
@@ -204,13 +223,49 @@ def _steps(current, actions, stamps, speed):
         steps = math.ceil(duration * 30)
         for step in range(1, steps + 1):
             t = step / steps
-            deadline = start + t * duration
-            time.sleep(max(0, deadline - time.monotonic()))
             if index == 0:
                 t = t * t * (3 - 2 * t)
-            yield previous + t * (target - previous)
-        start += duration
+            yield index, duration / steps, previous + t * (target - previous)
         previous = target
+
+
+def return_home(arm, dynamics, remote, controls):
+    controls.phase = "homing"
+    arm.hold_current_pose()
+    if remote is not None:
+        print("Waiting for Wave standby.", flush=True)
+        try:
+            confirmed = remote.standby()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Wave standby unconfirmed. Skipping arm return. {exc}"
+            ) from exc
+        if not confirmed:
+            raise RuntimeError("Wave standby unconfirmed. Skipping arm return.")
+        print("Both Wave hands confirmed standby.", flush=True)
+
+    def check_return():
+        controls.poll()  # Q is latched until the return completes.
+        arm.check_replay()
+
+    check_return()
+    print("Returning H2 arms home.", flush=True)
+    # Reuse the approach ramp for the return instead of jumping to zero.
+    current = arm.get_current_dual_arm_q()
+    deadline = time.monotonic()
+    for _, delay, q in _steps(current, [np.zeros_like(current)], [0], 1):
+        deadline += delay
+        time.sleep(max(0, deadline - time.monotonic()))
+        check_return()
+        tau = dynamics(q)
+        if controls.interrupted:
+            raise KeyboardInterrupt
+        arm.ctrl_dual_arm(q, tau)
+    check_return()
+    if not arm.ctrl_dual_arm_go_home(release=False, check=check_return):
+        raise RuntimeError("H2 home position was not confirmed")
+    check_return()
+    print("H2 home confirmed.", flush=True)
 
 
 def replay(args, actions, stamps):
@@ -220,50 +275,56 @@ def replay(args, actions, stamps):
 
     dynamics = arm_dynamics(actions)
     mode = "arms only" if args.arm_only else "arms and both Waves"
-    if input(
-        f"H2 will move ({mode}). Press Enter to start, or type anything to cancel: "
-    ):
-        return
-    interrupted = False
-
-    def request_stop(*_):
-        nonlocal interrupted
-        interrupted = True
-
-    with ExitStack() as connections:
+    print(
+        f"H2 replay ({mode}), {len(actions)} frames at {args.speed:g}x. "
+        "Space starts movement. Completion returns the arms home.",
+        flush=True,
+    )
+    with keyboard() as controls, ExitStack() as connections:
+        if not controls.wait_for_start():
+            return
         remote = None
         if not args.arm_only:
             from teleop.robot_control.remote_wave import RemoteWaveController
 
-            remote = RemoteWaveController(host=args.host)
+            try:
+                remote = RemoteWaveController(host=args.host, cancelled=controls.poll)
+            except KeyboardInterrupt:
+                if controls.quit and not controls.interrupted:
+                    return
+                raise
             connections.callback(close_wave, remote)
+        if controls.poll():
+            return
         ChannelFactoryInitialize(0, networkInterface=args.network_interface)
+        if controls.poll():
+            return
         if not args.motion:
             from teleop.utils.motion_switcher import MotionSwitcher
 
-            status, _ = MotionSwitcher().Enter_Debug_Mode()
+            status, _ = MotionSwitcher().Enter_Debug_Mode(cancelled=controls.poll)
+            if controls.poll():
+                return
             if status != 0:
                 raise RuntimeError("Could not enter H2 debug mode")
         arm = H2_ArmController(motion_mode=args.motion)
-        # Defer SIGINT across a Wave send/receive and the shutdown sequence.
         with ExitStack() as shutdown:
-            previous = signal.signal(signal.SIGINT, request_stop)
-            shutdown.callback(signal.signal, signal.SIGINT, previous)
-            # Unwind in reverse order, even if the Wave stop handshake fails.
+            # Hold, stop any active Wave session, then release and close DDS.
             shutdown.callback(arm.close)
             if args.motion:
                 shutdown.callback(arm.release_motion_control)
             shutdown.callback(connections.close)
             shutdown.callback(arm.hold_current_pose)
-
-            initial = arm.get_current_dual_arm_q()
-            arm.ctrl_dual_arm(initial, dynamics(initial))
-            print("Replay started. Ctrl+C stops playback without homing.", flush=True)
-            play(
-                arm, dynamics, remote, actions, stamps, args.speed, lambda: interrupted
-            )
-    if interrupted:
-        raise KeyboardInterrupt
+            while not controls.poll():
+                initial = arm.get_current_dual_arm_q()
+                arm.ctrl_dual_arm(initial, dynamics(initial))
+                if not play(
+                    arm, dynamics, remote, actions, stamps, args.speed, controls
+                ):
+                    break
+                return_home(arm, dynamics, remote, controls)
+                if controls.quit or not controls.wait_for_start(arm):
+                    break
 
 
 def close_wave(remote):

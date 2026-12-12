@@ -12,10 +12,12 @@ class MotionSwitcher:
         self.msc.SetTimeout(1.0)
         self.msc.Init()
 
-    def Enter_Debug_Mode(self):
+    def Enter_Debug_Mode(self, cancelled=None):
         try:
             status, result = self.msc.CheckMode()
             while result['name']:
+                if cancelled and cancelled():
+                    return None, None
                 self.msc.ReleaseMode()
                 status, result = self.msc.CheckMode()
                 time.sleep(1)

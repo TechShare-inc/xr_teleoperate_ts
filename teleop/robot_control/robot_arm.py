@@ -1599,7 +1599,7 @@ class H2_ArmController:
         with self.ctrl_lock:
             self.q_target = self.get_current_dual_arm_q()
 
-    def ctrl_dual_arm_go_home(self, *, release=True):
+    def ctrl_dual_arm_go_home(self, *, release=True, check=None):
         """Move both the left and right arms of the robot to their home position by setting the target joint angles (q) and torques (tau) to zero."""
         logger_mp.info("[H2_ArmController] ctrl_dual_arm_go_home start...")
         max_attempts = 100
@@ -1609,6 +1609,8 @@ class H2_ArmController:
             self.tauff_target = np.zeros(14)
         tolerance = 0.05
         while current_attempts < max_attempts:
+            if check is not None:
+                check()
             current_q = self.get_current_dual_arm_q()
             if np.all(np.abs(current_q) < tolerance):
                 if self.motion_mode and release:

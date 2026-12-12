@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from teleop import wave_replay as replay
+from teleop.utils.replay_controls import ReplayControls
 
 
 @pytest.fixture
@@ -91,8 +92,9 @@ def test_smooth_start_then_timed_replay(monkeypatch, episode, arm_only):
         replay, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)
     )
     actions = replay.targets(episode, arm_only)
-    cancelled = Mock(return_value=False)
-    replay.play(arm, lambda q: q * 2, remote, actions, [100, 100.2], 0.5, cancelled)
+    controls = ReplayControls()
+    controls.poll = Mock(return_value=False)
+    replay.play(arm, lambda q: q * 2, remote, actions, [100, 100.2], 0.5, controls)
     commands = arm.ctrl_dual_arm.call_args_list
     assert 0 < commands[0].args[0][0] < 0.1
     assert commands[-1].args[0] == pytest.approx([0.2] * 14)
@@ -100,7 +102,7 @@ def test_smooth_start_then_timed_replay(monkeypatch, episode, arm_only):
     assert now == pytest.approx(2.45)
     if not arm_only:
         remote.replay_start.assert_called_once_with(
-            [0.0] * 22, [0.0] * 22, cancelled=cancelled
+            [0.0] * 22, [0.0] * 22, cancelled=controls.poll
         )
         assert remote.replay_target.call_count == len(commands)
         assert remote.replay_target.call_args.args[0] == pytest.approx([0.2] * 22)
@@ -181,19 +183,54 @@ def test_interrupt_and_restart(
     switcher = Mock()
     switcher.Enter_Debug_Mode.return_value = (0, {})
     for name, attrs in (
-        ("unitree_sdk2py.core.channel", dict(ChannelFactoryInitialize=Mock())),
-        ("teleop.robot_control.robot_arm", dict(H2_ArmController=make_arm)),
-        ("teleop.robot_control.remote_wave", dict(RemoteWaveController=make_remote)),
-        ("teleop.utils.motion_switcher", dict(MotionSwitcher=lambda: switcher)),
+        ("unitree_sdk2py.core.channel", {"ChannelFactoryInitialize": Mock()}),
+        ("teleop.robot_control.robot_arm", {"H2_ArmController": make_arm}),
+        ("teleop.robot_control.remote_wave", {"RemoteWaveController": make_remote}),
+        ("teleop.utils.motion_switcher", {"MotionSwitcher": lambda: switcher}),
     ):
         monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attrs))
-    monkeypatch.setattr("builtins.input", lambda _: "")
+    import os
+    import pty
+    from contextlib import contextmanager
+
+    real_keyboard = replay.keyboard
+
+    @contextmanager
+    def keyboard():
+        master, slave = pty.openpty()
+        try:
+            with os.fdopen(slave) as stream:
+                monkeypatch.setattr(sys, "stdin", stream)
+                with real_keyboard() as controls:
+                    os.write(master, b" ")
+                    if arms:
+                        prior = controls.wait_for_start
+
+                        def start_twice(arm=None):
+                            if arm is not None:
+                                controls._last_space = -float("inf")
+                                os.write(
+                                    master,
+                                    b" "
+                                    if arm.ctrl_dual_arm_go_home.call_count == 1
+                                    else b"q",
+                                )
+                            return prior(arm)
+
+                        controls.wait_for_start = start_twice
+                    yield controls
+        finally:
+            os.close(master)
+
+    monkeypatch.setattr(replay, "keyboard", keyboard)
     monkeypatch.setattr(replay, "arm_dynamics", lambda _: lambda q: np.zeros(14))
     monkeypatch.setattr(replay, "measured_hands", lambda *_: ([0.0] * 22, [0.0] * 22))
 
     def sleep(seconds):
         if len(arms) == 1 and arms[0].ctrl_dual_arm.call_count == 2:
             signal.raise_signal(signal.SIGINT)
+        if len(arms) == 2 and arms[1].ctrl_dual_arm_go_home.call_count >= 2:
+            raise AssertionError("unexpected wait after quit")
 
     monkeypatch.setattr(
         replay, "time", SimpleNamespace(monotonic=lambda: 0, sleep=sleep)
@@ -222,6 +259,91 @@ def test_interrupt_and_restart(
         assert "requested 0.200 rad, measured 0.000 rad" in capsys.readouterr().out
         assert arms[1].ctrl_dual_arm.call_count > 2
         arms[1].close.assert_called_once()
-    for arm in arms:
-        arm.ctrl_dual_arm_go_home.assert_not_called()
+    arms[0].ctrl_dual_arm_go_home.assert_not_called()
+    if not failed_stop:
+        assert arms[1].ctrl_dual_arm_go_home.call_count == 2
+        if waves:
+            assert waves[1].replay_start.call_count == waves[1].standby.call_count == 2
     switcher.Exit_Debug_Mode.assert_not_called()
+
+
+@pytest.mark.parametrize("key", [" ", "h", "q"])
+def test_paused_replay(monkeypatch, episode, key):
+    from teleop.utils import replay_controls
+
+    arm, remote = Mock(), Mock()
+    arm.get_current_dual_arm_q.return_value = np.zeros(14)
+    monkeypatch.setattr(replay, "measured_hands", lambda *_: ([0.0] * 22, [0.0] * 22))
+    controls = ReplayControls()
+    now = 0.0
+    paused_at = None
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+    monkeypatch.setattr(replay, "time", clock)
+    monkeypatch.setattr(replay_controls, "time", clock)
+
+    def poll():
+        nonlocal paused_at
+        if arm.ctrl_dual_arm.called and paused_at is None:
+            controls.press(" ")
+            paused_at = now
+        elif controls.phase == "paused":
+            assert arm.ctrl_dual_arm.call_count == remote.replay_target.call_count == 1
+            if now - paused_at >= 1:
+                controls.press(key)
+        return controls.quit or controls.phase == "homing"
+
+    controls.poll = poll
+    replay.play(
+        arm,
+        lambda q: q,
+        remote,
+        replay.targets(episode, False),
+        [100, 100.2],
+        0.5,
+        controls,
+    )
+    assert remote.tick.call_count >= 33
+    if key == " ":
+        assert now == pytest.approx(2.45 + 1.0, abs=0.03)
+        assert controls.frame == 2
+    else:
+        assert arm.ctrl_dual_arm.call_count == 1
+        assert controls.quit == (key == "q")
+        assert (controls.phase == "homing") == (key == "h")
+
+
+@pytest.mark.parametrize("confirmed", [True, False, TimeoutError()])
+def test_home_requires_wave_ack(monkeypatch, confirmed):
+    arm, remote = Mock(), Mock()
+    arm.get_current_dual_arm_q.return_value = np.ones(14)
+    controls = ReplayControls()
+    controls.phase = "playing"
+    controls.press("q")
+    controls.poll = Mock(return_value=True)
+    monkeypatch.setattr(
+        replay, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None)
+    )
+
+    def standby():
+        arm.hold_current_pose.assert_called_once()
+        arm.ctrl_dual_arm.assert_not_called()
+        if isinstance(confirmed, Exception):
+            raise confirmed
+        return confirmed
+
+    remote.standby.side_effect = standby
+    if confirmed is True:
+        replay.return_home(arm, lambda q: q, remote, controls)
+        assert arm.ctrl_dual_arm.call_args.args[0] == pytest.approx(np.zeros(14))
+        arm.ctrl_dual_arm_go_home.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match="Skipping arm return"):
+            replay.return_home(arm, lambda q: q, remote, controls)
+        arm.ctrl_dual_arm.assert_not_called()
+        arm.ctrl_dual_arm_go_home.assert_not_called()
+    remote.standby.assert_called_once()
