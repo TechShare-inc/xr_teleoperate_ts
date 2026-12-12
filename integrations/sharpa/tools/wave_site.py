@@ -13,7 +13,7 @@ def prepare_site(site: Path, assets: Path) -> None:
     site.mkdir(parents=True, exist_ok=True)
     optimizer = assets / "sharpa-manus-sdk" / "retargeting_alg_release_V4.0"
     for side, rate, node, port in (
-        ("left", 120, "sharpa", 5556),
+        ("left", 120, "sharpa-left", 5556),
         ("right", 60, "sharpa-right", 5557),
     ):
         neutral = f"{side}-neutral.json"

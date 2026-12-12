@@ -231,7 +231,7 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 | `--wave-remote` | Coordinate both hands with XR on a trusted robot LAN | Flag (enabled by `ts_teleop xr`) | Off |
 | `--wave-host` | Select a remote Wave controller | Host PC IPv4 address | UDP discovery |
 | `--wave-endpoint` | Subscribe to telemetry from a separately operated Wave host | TCP endpoint with `--ee sharpa_wave --record` | None |
-| `--wave-node-id` | Match the left node ID in the Wave host's YAML | Node ID | `sharpa` |
+| `--wave-node-id` | Match the left Wave publisher ID | Node ID | `sharpa-left` |
 | `--wave-right-endpoint` | Subscribe to right Wave telemetry | TCP endpoint with `--ee sharpa_wave --record` | None |
 | `--wave-right-node-id` | Match the right node ID in the Wave host's YAML | Node ID | `sharpa-right` |
 | `--wave-max-sample-age` | Maximum age in seconds for a Wave sample recorded from the host | Positive number | `0.3` |
@@ -557,7 +557,7 @@ A lost XR heartbeat for one second returns the hands to standby. Restart XR and 
 
 #### Two Wave hands on the Host PC
 
-For custom installations set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, `WAVE_RIGHT_CONFIG` and any SDK library variables in the operator-owned Bash file `.local/teleop/host.env`. The default Thor gateway is `192.168.125.163`. For a different address set `WAVE_H2_IP` on the Host PC and pass the same value to the relay on Thor. Use the same SDK installation for both hands. Each site YAML needs a unique node ID and a distinct TCP publisher port with `bind_data: true`. The host advertises the configured ports and node IDs to Thor without changing the YAML.
+For custom installations set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, `WAVE_RIGHT_CONFIG` and any SDK library variables in the operator-owned Bash file `.local/teleop/host.env`. The default Thor gateway is `192.168.125.163`. For a different address set `WAVE_H2_IP` on the Host PC and pass the same value to the relay on Thor. Use the same SDK installation for both hands. Each site YAML needs a unique node ID and a distinct TCP publisher port with `bind_data: true`. The host advertises the configured ports and node IDs to Thor. The original pair `sharpa` / `sharpa-right` publishes as `sharpa-left` / `sharpa-right` without editing existing YAML. For an older independent publisher, pass `--wave-node-id sharpa` with its explicit endpoint.
 
 For independent evaluation, `./ts_teleop wave --standalone 30` **starts motion automatically** when ready and stops after 30 seconds. Omit the duration to run until Ctrl-C. This mode keeps the original telemetry bindings and ignores XR commands. For telemetry-only recording from independently operated publishers, pass explicit `--wave-endpoint` and/or `--wave-right-endpoint` options to `./ts_teleop xr --record`. XR then has no hand lifecycle control.
 

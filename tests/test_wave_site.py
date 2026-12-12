@@ -43,7 +43,7 @@ def test_generated_pair_matches_evaluated_profiles(tmp_path):
         assert not Path(raw["sharpa"]["retargeting"]["assets_dir"]).is_absolute()
 
     left, right = _prepare_configs([load_config(path) for path in paths])
-    assert (left.node_id, right.node_id) == ("sharpa", "sharpa-right")
+    assert (left.node_id, right.node_id) == ("sharpa-left", "sharpa-right")
     assert (left.control.rate_hz, right.control.rate_hz) == (120, 60)
     for config, port in ((left, 5556), (right, 5557)):
         profile = yaml.safe_load(Path(config.interface.profile).read_text())

@@ -70,6 +70,10 @@ def _prepare_configs(config):
             raise ValueError(
                 "Wave publishers must have distinct endpoints when either binds"
             )
+        # Upgrade the original dual-hand defaults before building publishers
+        # and advertising their topics. Keep operator YAML and custom IDs intact.
+        if (left.node_id, right.node_id) == ("sharpa", "sharpa-right"):
+            left.node_id = "sharpa-left"
         configs = [left, right]
     return configs
 

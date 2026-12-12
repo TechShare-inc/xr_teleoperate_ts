@@ -125,7 +125,7 @@ if __name__ == '__main__':
     parser.add_argument('--wave-remote', action='store_true', help='Start and stop the Wave host from XR')
     parser.add_argument('--wave-host', help='Wave Host PC IP (default: auto-discover)')
     parser.add_argument('--wave-endpoint', help='Left Wave telemetry endpoint published by the Host PC')
-    parser.add_argument('--wave-node-id', default='sharpa', help='Left Wave node ID')
+    parser.add_argument('--wave-node-id', default='sharpa-left', help='Left Wave node ID')
     parser.add_argument('--wave-right-endpoint', help='Right Wave telemetry endpoint published by the Host PC')
     parser.add_argument('--wave-right-node-id', default='sharpa-right', help='Right Wave node ID')
     parser.add_argument('--wave-max-sample-age', type=float, default=0.3,

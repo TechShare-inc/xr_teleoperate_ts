@@ -17,6 +17,7 @@ from teleop.robot_control.wave_session import WaveTelemetry
 
 def test_remote_session(tmp_path, monkeypatch):
     configs = mock_pair(tmp_path, monkeypatch)
+    configs[0].node_id, configs[1].node_id = "sharpa", "sharpa-right"
     local = "127.0.0.1"
     with socket.socket() as a, socket.socket() as b, socket.socket() as c:
         for sock in a, b, c:
@@ -36,6 +37,8 @@ def test_remote_session(tmp_path, monkeypatch):
         try:
             client = remote_wave.RemoteWaveController()
             assert all(node.paused for node in nodes.values())
+            assert client.endpoints["left"][1] == "sharpa-left"
+            assert client.endpoints["right"][1] == "sharpa-right"
             telemetry = WaveTelemetry(*client.endpoints["left"], 0.3)
             try:
                 deadline = time.monotonic() + 2
