@@ -13,11 +13,8 @@ import pytest
 @pytest.fixture
 def launch(tmp_path):
     src = Path(__file__).resolve().parents[1]
-    tools = Path("integrations/sharpa/tools")
-    (tmp_path / tools).mkdir(parents=True)
     (tmp_path / "teleop").mkdir()
-    for launcher in ("wave.sh", tools / "wave.sh"):
-        shutil.copy(src / launcher, tmp_path / launcher)
+    shutil.copy(src / "ts_teleop", tmp_path)
     site = tmp_path / ".local/teleop"
     site.mkdir(parents=True)
     for side in ("left", "right"):
@@ -33,7 +30,7 @@ def launch(tmp_path):
 
     def run(*args, status=0):
         result = subprocess.run(
-            [tmp_path / "wave.sh", *args], capture_output=True, text=True,
+            [tmp_path / "ts_teleop", *args], capture_output=True, text=True,
             env=env, timeout=5,
         )
         assert result.returncode == status, result.stderr
@@ -45,13 +42,13 @@ def launch(tmp_path):
 
 
 def test_host_waits_for_thor_unless_standalone(launch):
-    cwd, args = launch("host")
+    cwd, args = launch("wave")
     assert args[0] == "teleop" and args.count("--config") == 2
     assert "--remote" in args and "--seconds" not in args
     assert args[-2:] == ["--report", str(cwd / "report.json")]
-    _, args = launch("host", "--standalone", "12")
+    _, args = launch("wave", "--standalone", "12")
     assert "--remote" not in args and args[-4:-2] == ["--seconds", "12"]
-    launch("host", "12", status=2)
+    launch("wave", "12", status=2)
 
 
 def test_xr_and_record(launch, tmp_path):
@@ -61,14 +58,14 @@ def test_xr_and_record(launch, tmp_path):
         "teleop_hand_and_arm.py", "--arm", "H2", "--ee", "sharpa_wave",
         "--wave-remote", "--task-desc", "grab cube",
     ]
-    _, args = launch("record", "--host", "192.168.125.103")
+    _, args = launch("xr", "--record", "--host", "192.168.125.103")
     assert args[-4:] == ["--wave-remote", "--record", "--wave-host", "192.168.125.103"]
-    assert launch("record") == launch("xr", "--record")
+    launch("record", status=2)
     launch("xr", "--host", status=2)
 
 
 def test_explicit_endpoints_leave_host_independent(launch):
-    _, args = launch("record", "--wave-endpoint", "tcp://demo:6001")
+    _, args = launch("xr", "--record", "--wave-endpoint", "tcp://demo:6001")
     assert "--wave-remote" not in args
     assert args[-3:] == ["--record", "--wave-endpoint", "tcp://demo:6001"]
 

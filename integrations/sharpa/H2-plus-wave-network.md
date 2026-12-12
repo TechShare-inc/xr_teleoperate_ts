@@ -4,7 +4,7 @@ On December 10, 2026, we tested the Host PC over Wi-Fi with the H2-Plus between 
 
 | Device | Address | Interface or UDP ports |
 | --- | --- | --- |
-| Host PC | DHCP address, printed by `wave.sh network` | Wi-Fi |
+| Host PC | DHCP address, printed by `ts_teleop network` | Wi-Fi |
 | H2-Plus, Host PC side | `192.168.125.163` | `enx9c69d3b47f86` |
 | H2-Plus, right Wave side | `192.168.123.163` | `eth10` |
 | H2-Plus, left Wave side | `192.168.124.163` | `eth11` |
@@ -15,15 +15,15 @@ The relay forwards UDP discovery and joint feedback. TCP control on port `59999`
 
 ## Apply the temporary setup
 
-Run `./integrations/sharpa/tools/wave.sh network` on the **Host PC**. The launcher finds the Wi-Fi interface and source IP from the route to the H2-Plus, adds any missing routes to the active NetworkManager connection, and prints the relay command with the current IP. Pass the H2-Plus IP as an argument if it differs from `192.168.125.163`.
+Run `./ts_teleop network` on the **Host PC**. The launcher finds the Wi-Fi interface and source IP from the route to the H2-Plus, adds any missing routes to the active NetworkManager connection, and prints the relay command with the current IP. Pass the H2-Plus IP as an argument if it differs from `192.168.125.163`.
 
 On the **H2-Plus**, stop any previous relay and run the printed command. It uses the H2-Plus routes to identify the three interfaces and the source NAT addresses. Leave it running while using the Waves.
 
 ```bash
-sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP --configure
+sudo ./ts_teleop relay HOST_PC_IP --configure
 ```
 
-Set `WAVE_H2_IP=192.168.125.163` in the Host PC's `.local/teleop/host.env` to check both routes and TCP control ports before live startup. After a Wi-Fi reconnect, rerun `wave.sh network` and restart the H2-Plus relay if its destination address changed. [Two-hand launch and recording](../../README.md#two-wave-hands-on-the-host-pc)
+Set `WAVE_H2_IP=192.168.125.163` in the Host PC's `.local/teleop/host.env` to check both routes and TCP control ports before live startup. After a Wi-Fi reconnect, rerun `ts_teleop network` and restart the H2-Plus relay if its destination address changed. [Two-hand launch and recording](../../README.md#two-wave-hands-on-the-host-pc)
 
 ## Manual setup
 

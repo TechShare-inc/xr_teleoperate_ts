@@ -28,7 +28,7 @@ def discover():
                     hosts.add(host)
     if len(hosts) != 1:
         raise RuntimeError(
-            f"Found {len(hosts)} Wave hosts. Start wave.sh host or specify --host IP"
+            f"Found {len(hosts)} Wave hosts. Start ./ts_teleop wave or specify --host IP"
         )
     return hosts.pop()
 

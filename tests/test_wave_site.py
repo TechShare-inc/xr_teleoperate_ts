@@ -72,9 +72,8 @@ def test_setup_and_check_in_fresh_checkout(tmp_path, monkeypatch):
     repo = tmp_path / "demo checkout"
     tools = repo / "integrations/sharpa/tools"
     tools.mkdir(parents=True)
-    shutil.copy(root / "wave.sh", repo)
-    for name in ("wave.sh", "wave_site.py"):
-        shutil.copy(root / "integrations/sharpa/tools" / name, tools)
+    shutil.copy(root / "ts_teleop", repo)
+    shutil.copy(root / "integrations/sharpa/tools/wave_site.py", tools)
     shutil.copytree(root / "integrations/sharpa/examples", tools.parent / "examples")
     assets = tmp_path / "wave assets"
     for name in ("manus-sdk/Python", "sharpa-wave-sdk/lib",
@@ -96,9 +95,9 @@ def test_setup_and_check_in_fresh_checkout(tmp_path, monkeypatch):
     cli.chmod(0o755)
     monkeypatch.delenv("WAVE_CLI", raising=False)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(map(str, sys.path)))
-    setup = [repo / "wave.sh", "setup", "--assets", assets]
+    setup = [repo / "ts_teleop", "setup", "--assets", assets]
     subprocess.run(setup, cwd=tmp_path, check=True)
-    check = [repo / "wave.sh", "check"]
+    check = [repo / "ts_teleop", "check"]
     result = subprocess.run(check, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode and "neutral_alignment" in result.stderr
     for side in ("left", "right"):
@@ -111,11 +110,8 @@ def test_calibration_launcher(tmp_path):
     import shutil
     import subprocess
 
-    tools = tmp_path / "integrations/sharpa/tools"
-    tools.mkdir(parents=True)
-    launcher = tools / "wave.sh"
-    shutil.copy(Path(__file__).resolve().parents[1] / "integrations/sharpa/tools/wave.sh",
-                launcher)
+    launcher = tmp_path / "ts_teleop"
+    shutil.copy(Path(__file__).resolve().parents[1] / "ts_teleop", launcher)
     site = tmp_path / ".local/teleop"
     site.mkdir(parents=True)
     (site / "host.env").write_text('WAVE_CLI="$site_dir/fake"\n')

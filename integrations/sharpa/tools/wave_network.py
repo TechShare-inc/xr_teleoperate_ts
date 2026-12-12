@@ -60,10 +60,10 @@ def host_network(gateway, *, configure=False):
             missing = missing_routes()
     if missing:
         raise ValueError(
-            f"Wrong gateway for {', '.join(missing)}. Run wave.sh network {gateway}."
+            f"Wrong gateway for {', '.join(missing)}. Run ./ts_teleop network {gateway}."
         )
 
-    relay_command = f"sudo ./integrations/sharpa/tools/wave.sh relay {host} --configure"
+    relay_command = f"sudo ./ts_teleop relay {host} --configure"
     if configure:
         print(f"On H2-Plus run: {relay_command}")
         return

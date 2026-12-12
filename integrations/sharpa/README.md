@@ -14,23 +14,23 @@ Extract the official MANUS 3.2 Linux SDK and pass its `Python` directory to setu
 python integrations/sharpa/tools/setup_wave.py --manus-sdk /path/to/MANUS-SDK/Python
 ```
 
-On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. Start `./wave.sh host` on Ubuntu for disarmed standby. Thor discovers the service, coordinates motion and recording, and can replay recorded joint targets. Use `./wave.sh host --standalone` only for independent control. [Host and Thor commands](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
+On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. Start `./ts_teleop wave` on Ubuntu for disarmed standby. Thor discovers the service, coordinates motion and recording, and can replay recorded joint targets. Use `./ts_teleop wave --standalone` only for independent control. [Host and Thor commands](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
 
 ### Guided MANUS calibration
 
-Use the official MANUS 3.2 Linux SDK in integrated mode on the Host PC. The commands below run from the repository root after [host setup](../../README.md#h2-plus-dual-hand-quick-start). On an existing site, check whether `.local/teleop/host.env` sets `WAVE_CLI` to a legacy environment. After installing 3.2 with `./wave.sh setup --assets ~/wave-assets`, remove that override to select the new local environment. Keep any site YAML overrides.
+Use the official MANUS 3.2 Linux SDK in integrated mode on the Host PC. The commands below run from the repository root after [host setup](../../README.md#h2-plus-dual-hand-quick-start). On an existing site, check whether `.local/teleop/host.env` sets `WAVE_CLI` to a legacy environment. After installing 3.2 with `./ts_teleop setup --assets ~/wave-assets`, remove that override to select the new local environment. Keep any site YAML overrides.
 
 1. Stop teleoperation. Leave the robot disconnected. Plug in the MANUS receiver and license key, put on the gloves and power them on.
-2. Run `./wave.sh calibrate` for both hands, or append `left` or `right` for one. The wizard checks the glove IDs and sides from the selected YAML files.
+2. Run `./ts_teleop calibrate` for both hands, or append `left` or `right` for one. The wizard checks the glove IDs and sides from the selected YAML files.
 3. Follow each SDK pose instruction. Press Enter and hold the pose until the next prompt. If a pose fails, repeat that step. Enter `q` at a pose prompt or use Ctrl+C to cancel.
 4. At each neutral prompt, hold the indicated hand flat and relaxed with fingers straight. Press a key and hold still until the path to the saved neutral capture appears.
-5. Run `./wave.sh check` to verify the configured file paths. To test restoration without robot motion, run `./wave.sh calibrate-neutral left` with the glove on. This opens a fresh SDK session and replaces the left neutral capture.
+5. Run `./ts_teleop check` to verify the configured file paths. To test restoration without robot motion, run `./ts_teleop calibrate-neutral left` with the glove on. This opens a fresh SDK session and replaces the left neutral capture.
 
-Each completed glove saves its SDK calibration as `left-manus.cal` or `right-manus.cal` next to its configured neutral JSON. The default directory is `.local/teleop/`. Cancelling a glove leaves its previous file intact. Earlier completed gloves stay saved. If interrupted after a glove has been saved, run `./wave.sh calibrate-neutral` for that side before teleoperation.
+Each completed glove saves its SDK calibration as `left-manus.cal` or `right-manus.cal` next to its configured neutral JSON. The default directory is `.local/teleop/`. Cancelling a glove leaves its previous file intact. Earlier completed gloves stay saved. If interrupted after a glove has been saved, run `./ts_teleop calibrate-neutral` for that side before teleoperation.
 
 Integrated 3.2 restores these files during neutral capture and host startup. To reuse them on a fresh PC with the same operator, gloves and SDK, put each matching `.cal` and neutral JSON pair in the assets directory before setup. Setup preserves existing files. For another operator, repeat the full procedure.
 
-For legacy 3.1.1 or remote MANUS Core, calibrate in MANUS Core and run `./wave.sh calibrate-neutral`. Those modes ignore local `.cal` files.
+For legacy 3.1.1 or remote MANUS Core, calibrate in MANUS Core and run `./ts_teleop calibrate-neutral`. Those modes ignore local `.cal` files.
 
 ### Wave network setup
 

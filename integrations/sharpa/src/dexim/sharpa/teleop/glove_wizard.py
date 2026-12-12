@@ -57,7 +57,7 @@ def calibrate_pair(hands) -> None:
 
     if os.environ.get("SHARPA_MANUS_CORE_IP"):
         raise RuntimeError(
-            "Calibrate in remote MANUS Core, then run ./wave.sh calibrate-neutral. "
+            "Calibrate in remote MANUS Core, then run ./ts_teleop calibrate-neutral. "
             "For local calibration unset SHARPA_MANUS_CORE_IP."
         )
     try:
@@ -65,7 +65,7 @@ def calibrate_pair(hands) -> None:
     except ImportError as exc:
         raise RuntimeError(
             "Guided calibration requires the official MANUS 3.2 Linux SDK. "
-            "For legacy MANUS use ./wave.sh calibrate-neutral."
+            "For legacy MANUS use ./ts_teleop calibrate-neutral."
         ) from exc
 
     print("Connecting to MANUS in integrated mode...")
