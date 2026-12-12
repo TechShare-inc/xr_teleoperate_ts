@@ -614,7 +614,7 @@ episode="teleop/utils/data/pick cube/episode_0000"
 
 Ctrl+C and faults stop playback without starting a home movement. Wait for cleanup to finish. Replay requests Wave standby when active and closes the H2 DDS channels. Physical H2 replay defaults to `--motion` and releases its arm command weight on exit. Explicit `--debug` requires an existing debug session with no WBC handoff. If standby is unconfirmed, check the hardware state before restarting.
 
-Arm-only playback needs no Wave host. For both hands leave the relay and `./ts_teleop wave` running in standby. The host still initializes MANUS and V4 but uses recorded joint targets during replay. The same `--host IP` override works here.
+Arm-only playback needs no Wave host. For both hands, press **Space** at the connect prompt to start or reuse the Thor relay. Run `./ts_teleop wave` on the Host PC when prompted. Press **Space** at the motion prompt to play. Replay keeps its relay across episode changes and closes it on exit. The host still initializes MANUS and V4 but uses recorded joint targets during replay. Use `--host IP` to bypass relay setup and discovery on a manually routed network.
 
 Hardware replay rejects incomplete episodes, approaches the first target from measured positions and follows frame timestamps at up to original speed. Older recordings with no frame timestamps use their nominal frequency. The H2 controller applies its velocity limits and recomputes gravity compensation. The hands receive recorded targets at XR frame timing with interpolation. This reproduces the sampled actions approximately. It cannot recover intermediate hand commands or the original low-level arm commands.
 

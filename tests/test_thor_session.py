@@ -196,3 +196,34 @@ def test_session(tmp_path, action):
             stop()
         os.close(master)
         os.close(slave)
+
+
+def test_replay_reuses_running_relay(monkeypatch):
+    from tools import thor_session as session
+
+    monkeypatch.setattr(session, "relay_host", lambda: b"waiting")
+    monkeypatch.setattr(session.subprocess, "call", lambda *_: pytest.fail("unexpected sudo"))
+    with session.replay_relay():
+        pass
+
+
+def test_replay_manages_missing_relay(tmp_path, monkeypatch):
+    from tools import thor_session as session
+
+    sudo = tmp_path / "sudo"
+    sudo.write_text('#!/bin/sh\n[ "$1" = -v ] && exit 0\nshift\nexec "$@"\n')
+    sudo.chmod(0o755)
+    launcher = tmp_path / "launcher"
+    launcher.write_text(CHILD)
+    launcher.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(session, "LAUNCHER", launcher)
+    monkeypatch.setattr(session, "SITE", tmp_path)
+    monkeypatch.setattr(session.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(session, "relay_host", lambda: b"waiting" if Path("relay.ready").exists() else None)
+    with pytest.raises(KeyboardInterrupt):
+        with session.replay_relay():
+            assert Path("relay.ready").exists()
+            raise KeyboardInterrupt
+    assert Path("events").read_text().splitlines() == ["relay starting", "relay stopped"]

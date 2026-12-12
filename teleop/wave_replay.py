@@ -275,12 +275,28 @@ def replay(args, actions, stamps):
     mode = "arms only" if args.arm_only else "arms and both Waves"
     print(
         f"H2 replay ({mode}), {len(actions)} frames at {args.speed:g}x. "
-        "Space starts movement. Completion returns the arms home.",
+        "Wait for [STANDBY] before starting motion. Completion returns the arms home.",
         flush=True,
     )
     with keyboard() as controls, ExitStack() as connections:
         controls.speed = args.speed
         controls.stamps = stamps
+        remote = None
+        if not args.arm_only:
+            from teleop.robot_control.remote_wave import RemoteWaveController
+
+            controls.phase = "connecting"
+            print("Waiting for Wave. Run ./ts_teleop wave on the Host PC. [B] browse  [Q] exit", flush=True)
+            try:
+                remote = RemoteWaveController(host=args.host, cancelled=controls.poll)
+            except KeyboardInterrupt:
+                if (controls.quit or controls.browse) and not controls.interrupted:
+                    return controls.browse
+                raise
+            connections.callback(close_wave, remote)
+            # Discard Space pressed while the host was connecting.
+            if controls.poll():
+                return controls.browse
         if not controls.wait_for_start():
             args.speed = controls.speed
             return controls.browse
@@ -290,17 +306,6 @@ def replay(args, actions, stamps):
         from teleop.robot_control.robot_arm import H2_ArmController
 
         dynamics = arm_dynamics(actions)
-        remote = None
-        if not args.arm_only:
-            from teleop.robot_control.remote_wave import RemoteWaveController
-
-            try:
-                remote = RemoteWaveController(host=args.host, cancelled=controls.poll)
-            except KeyboardInterrupt:
-                if controls.quit and not controls.interrupted:
-                    return
-                raise
-            connections.callback(close_wave, remote)
         if controls.poll():
             return
         ChannelFactoryInitialize(0, networkInterface=args.network_interface)
@@ -355,46 +360,9 @@ def close_wave(remote):
         print("Both Wave hands confirmed standby.", flush=True)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "episode",
-        nargs="?",
-        type=Path,
-        help="Episode directory or data.json (omit to browse)",
-    )
-    parser.add_argument(
-        "--data-dir",
-        type=Path,
-        default=DEFAULT_ROOT,
-        help="Recording browser root (default: teleop/utils/data)",
-    )
-    parser.add_argument(
-        "--visualize",
-        action="store_true",
-        help="Inspect offline in Rerun without motion",
-    )
-    parser.add_argument(
-        "--arm-only", action="store_true", help="Replay the arms without a Wave host"
-    )
-    parser.add_argument("--host", help="Wave host IP (default: discover)")
-    parser.add_argument(
-        "--speed", type=float, default=1, help="Playback factor (maximum 1 on hardware)"
-    )
-    parser.add_argument("--network-interface", help="CycloneDDS network interface")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--motion", action="store_true", default=True,
-                      help="Use rt/arm_sdk with the existing motion controller (default)")
-    mode.add_argument("--debug", action="store_false", dest="motion",
-                      help="Require operator-selected debug mode before low-level replay")
-    args = parser.parse_args(argv)
-    if (
-        not math.isfinite(args.speed)
-        or args.speed <= 0
-        or (not args.visualize and args.speed > 1)
-    ):
-        parser.error("Use a positive speed, at most 1 on hardware")
-    try:
+def run_session(args):
+    with ExitStack() as services:
+        relay_ready = False
         browser = Browser(args.data_dir, load_episode)
         path = args.episode
         while True:
@@ -420,7 +388,23 @@ def main(argv=None):
                 visualize(directory, episode, stamps, args.speed)
                 return
             del episode
-            if not replay(args, actions, stamps):
+            browse = False
+            if not args.arm_only and not args.host and not relay_ready:
+                # Leave cbreak mode before sudo asks for a password.
+                with keyboard() as controls:
+                    controls.prepare_wave = True
+                    controls.speed = args.speed
+                    controls.stamps = stamps
+                    connect = controls.wait_for_start()
+                    args.speed = controls.speed
+                    browse = controls.browse
+                if connect:
+                    from tools.thor_session import replay_relay
+                    services.enter_context(replay_relay())
+                    relay_ready = True
+                elif not browse:
+                    return
+            if not browse and not replay(args, actions, stamps):
                 return
             if not browsing:
                 browser = Browser(directory.resolve().parent.parent, load_episode)
@@ -428,6 +412,49 @@ def main(argv=None):
                 browser.selected[browser.folder] = directory.resolve()
                 browser.selected[browser.root] = browser.folder
             path = None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "episode",
+        nargs="?",
+        type=Path,
+        help="Episode directory or data.json (omit to browse)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DEFAULT_ROOT,
+        help="Recording browser root (default: teleop/utils/data)",
+    )
+    parser.add_argument(
+        "--visualize",
+        action="store_true",
+        help="Inspect offline in Rerun without motion",
+    )
+    parser.add_argument(
+        "--arm-only", action="store_true", help="Replay the arms without a Wave host"
+    )
+    parser.add_argument("--host", help="Direct Wave IP for manually routed setups (skip automatic relay)")
+    parser.add_argument(
+        "--speed", type=float, default=1, help="Playback factor (maximum 1 on hardware)"
+    )
+    parser.add_argument("--network-interface", help="CycloneDDS network interface")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--motion", action="store_true", default=True,
+                      help="Use rt/arm_sdk with the existing motion controller (default)")
+    mode.add_argument("--debug", action="store_false", dest="motion",
+                      help="Require operator-selected debug mode before low-level replay")
+    args = parser.parse_args(argv)
+    if (
+        not math.isfinite(args.speed)
+        or args.speed <= 0
+        or (not args.visualize and args.speed > 1)
+    ):
+        parser.error("Use a positive speed, at most 1 on hardware")
+    try:
+        run_session(args)
     except KeyboardInterrupt:
         parser.exit(130, "Replay interrupted.\n")
     except (

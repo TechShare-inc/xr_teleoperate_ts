@@ -65,6 +65,8 @@ def discover(cancelled=None):
                             hosts.add(host)
             if managed:
                 target = registered_host()
+                if target is None:
+                    raise RuntimeError("Thor relay disconnected during Wave discovery. Restart the session.")
     if managed:
         raise RuntimeError(
             "Wave host not ready. Check ./ts_teleop wave on the Host PC."

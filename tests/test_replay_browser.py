@@ -136,6 +136,7 @@ def test_browser_terminal(tmp_path, direct):
             os.write(master, b"\x1bOB\r")  # xterm cursor down
         output = expect(b"[STANDBY]")
         assert b"episode_0000" in output
+        assert b"connect Wave (no motion)" in output
         os.write(master, b"-b")
         expect(b"Q Quit")
         os.write(master, b"\r")

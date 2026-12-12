@@ -153,3 +153,10 @@ def test_cancel_while_relay_waits_for_host(monkeypatch):
     monkeypatch.setattr(xr, "registered_host", lambda: "")
     with pytest.raises(KeyboardInterrupt):
         xr.discover(cancelled=lambda: True)
+
+
+def test_relay_loss_during_discovery_does_not_fall_back_to_broadcast(monkeypatch):
+    replies = iter(["", None])
+    monkeypatch.setattr(xr, "registered_host", lambda: next(replies))
+    with pytest.raises(RuntimeError, match="Thor relay disconnected"):
+        xr.discover()

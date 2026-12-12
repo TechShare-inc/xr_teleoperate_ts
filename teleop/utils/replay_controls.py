@@ -18,6 +18,7 @@ def adjust_speed(speed, key, offline=False):
 class ReplayControls:
     def __init__(self):
         self.phase = "standby"
+        self.prepare_wave = False
         self.frame = 0
         self.quit = False
         self.browse = False
@@ -29,11 +30,13 @@ class ReplayControls:
         self._repeat_delay = 0.75
 
     def status(self):
-        keys = (
-            "[Space] start  [+/-] speed  [B] browse"
-            if self.phase == "standby"
-            else "[Space] pause/resume  [H] home"
-        )
+        if self.phase == "standby":
+            action = "connect Wave (no motion)" if self.prepare_wave else "start motion"
+            keys = f"[Space] {action}  [+/-] speed  [B] browse"
+        elif self.phase == "connecting":
+            keys = "[B] browse"
+        else:
+            keys = "[Space] pause/resume  [H] home"
         print(
             f"\n[{self.phase.upper()}] {self.speed:g}x  Frame {self.frame}/{len(self.stamps)}  "
             f"{keys}  [Q] exit  [?] status",
@@ -64,7 +67,7 @@ class ReplayControls:
     def press(self, key):
         if self.quit or self.browse:
             return
-        if key == "b" and self.phase == "standby":
+        if key == "b" and self.phase in ("standby", "connecting"):
             self.browse = True
         elif key in ("+", "=", "-") and self.phase == "standby":
             self.speed = adjust_speed(self.speed, key)
@@ -85,7 +88,8 @@ class ReplayControls:
                 return
             if self.phase == "standby":
                 self.phase = "starting"
-                print("Starting replay from measured positions.", flush=True)
+                if not self.prepare_wave:
+                    print("Starting replay from measured positions.", flush=True)
             elif self.phase in ("playing", "paused"):
                 self.phase = "paused" if self.phase == "playing" else "playing"
                 self.status()

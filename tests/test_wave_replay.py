@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -206,22 +207,14 @@ def test_interrupt_and_restart(
             with os.fdopen(slave) as stream:
                 monkeypatch.setattr(sys, "stdin", stream)
                 with real_keyboard() as controls:
-                    os.write(master, b" ")
-                    if arms:
-                        prior = controls.wait_for_start
+                    prior = controls.wait_for_start
 
-                        def start_twice(arm=None):
-                            if arm is not None:
-                                controls._last_space = -float("inf")
-                                os.write(
-                                    master,
-                                    b" "
-                                    if arm.ctrl_dual_arm_go_home.call_count == 1
-                                    else exit_key,
-                                )
-                            return prior(arm)
+                    def start_twice(arm=None):
+                        controls._last_space = -float("inf")
+                        os.write(master, b" " if arm is None or arm.ctrl_dual_arm_go_home.call_count == 1 else exit_key)
+                        return prior(arm)
 
-                        controls.wait_for_start = start_twice
+                    controls.wait_for_start = start_twice
                     yield controls
         finally:
             os.close(master)
@@ -360,13 +353,14 @@ def test_replay_cli_mode(monkeypatch, tmp_path, episode, options, motion):
     (tmp_path / "data.json").write_text(json.dumps(episode))
     run = Mock(return_value=False)
     monkeypatch.setattr(replay, "replay", run)
+    monkeypatch.setattr(replay, "keyboard", lambda: nullcontext(Mock(browse=False)))
+    monkeypatch.setattr("tools.thor_session.replay_relay", nullcontext)
     replay.main([str(tmp_path), *options])
     assert run.call_args.args[0].motion is motion
 
 
 @pytest.mark.parametrize("waited,starts", [(True, 2), (None, 1)])
 def test_replay_fsm_wait_does_not_start_motion(monkeypatch, episode, waited, starts):
-    from contextlib import nullcontext
 
     controls = Mock()
     controls.wait_for_start.side_effect = [True, False]
@@ -387,3 +381,36 @@ def test_replay_fsm_wait_does_not_start_motion(monkeypatch, episode, waited, sta
     replay.replay(args, replay.targets(episode, True), [100, 100.2])
     assert controls.wait_for_start.call_count == starts
     arm.assert_not_called()
+
+
+@pytest.mark.parametrize("options,count", [([], 1), (["--arm-only"], 0), (["--host", "127.0.0.2"], 0)])
+def test_relay_spans_episode_changes(monkeypatch, tmp_path, episode, options, count):
+    from unittest.mock import MagicMock
+
+    (tmp_path / "data.json").write_text(json.dumps(episode))
+    choose = Mock(side_effect=[tmp_path, tmp_path, None])
+    monkeypatch.setattr(replay.Browser, "choose", choose)
+    monkeypatch.setattr(replay, "keyboard", lambda: nullcontext(Mock(browse=False)))
+    relay = MagicMock()
+    monkeypatch.setattr("tools.thor_session.replay_relay", relay)
+    run = Mock(return_value=True)
+    monkeypatch.setattr(replay, "replay", run)
+    replay.main(options)
+    assert run.call_count == 2
+    assert relay.call_count == relay.return_value.__exit__.call_count == count
+
+
+@pytest.mark.parametrize("key", ["b", "q"])
+def test_cancel_while_connecting_never_starts_motion(monkeypatch, key):
+    controls = ReplayControls()
+    monkeypatch.setattr(replay, "keyboard", lambda: nullcontext(controls))
+
+    def connect(**kwargs):
+        controls.press(" ")
+        assert controls.phase == "connecting"
+        controls.press(key)
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(sys.modules, "teleop.robot_control.remote_wave", SimpleNamespace(RemoteWaveController=connect))
+    args = SimpleNamespace(arm_only=False, speed=0.5, host=None)
+    assert replay.replay(args, [None], [0]) == (key == "b")

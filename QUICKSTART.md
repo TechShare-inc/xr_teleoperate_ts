@@ -151,15 +151,19 @@ On Thor, open the recording browser in an interactive terminal.
 
 Use the H2 DDS interface for your setup. Running `./ts_teleop replay` with no options uses the default interface and 1× speed. The browser lists tasks under `teleop/utils/data/` and their episodes, newest first. Use **↑/↓** to select, **Enter** to open a folder or load an episode, **←** or **Backspace** to go back, **R** to refresh and **Q** to quit. Loading an episode puts replay in standby. Browsing and initial standby require no robot connection.
 
-Exit XR before physical replay. For both hands, start `sudo ./ts_teleop relay` in a separate Thor terminal and `./ts_teleop wave` on the Host PC if they are no longer running. Wait for Wave standby.
+Exit XR before physical replay. The cameras can keep running. For both hands, follow the prompt in the Thor terminal.
 
-**Space starts physical motion.** Replay approaches the first frame from measured positions on every run.
+1. At **[Space] connect Wave (no motion)**, press Space to prepare the relay. Replay reuses a running relay or starts one and may prompt for sudo.
+2. When Thor reports the relay is listening, run `./ts_teleop wave` on the Host PC if it is no longer running. A Host PC already waiting for registration can stay open.
+3. Wait for the Wave connection and **[Space] start motion**. Clear the workspace before pressing Space again. Replay approaches the first frame from measured positions.
+
+The relay stays up across episodes. **B** goes back to the browser. **Q** stops only a relay launched by replay, disconnecting its Wave host. For a manually routed service, `--host IP` skips relay setup and discovery. Arm-only replay and subsequent runs skip the connection prompt, so the first Space at **start motion** can move the robot.
 
 | Key or event | Replay behavior |
 |---|---|
 | + / − | Adjust speed in the browser or standby in 0.1× steps, up to 1× for physical replay. |
 | B | In standby, close the current replay session and return to the same folder. |
-| Space | Start from standby, pause, or resume. During pause, arms and hands keep their last targets and Wave motors stay enabled. |
+| Space | Follow the standby prompt to connect or start motion, then pause or resume. During pause, arms and hands keep their last targets and Wave motors stay enabled. |
 | H or last frame | Request Wave standby, then return the arms home and wait for Space to replay the same episode. |
 | Q | Finish the same return and exit. In standby, exit immediately. During return, wait for it to finish. |
 | ? | Show playback state, frame and keys. |
