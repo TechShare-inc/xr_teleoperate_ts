@@ -475,9 +475,23 @@ For a G1-29 equipped with internally wired Dex1 grippers, use `--arm G1_29 --ee 
 
 #### H2-Plus dual-hand quick start
 
-For the evaluated H2-Plus and two Wave hands, use an Ubuntu x86-64 Host PC with Git, uv or Python 3.10 with venv support, and Git access to TechShare's Dexim Core and CLI Common. Connect the MANUS dongle and license key and complete the [MANUS Linux USB and licensing setup](integrations/sharpa/README.md#official-manus-sdk-on-linux).
+For the evaluated H2-Plus and two Wave hands, use an Ubuntu x86-64 Host PC with Git, curl, either uv or Python 3.10 with venv support, and Git access to TechShare's Dexim Core and CLI Common. Connect the MANUS dongle and license key and complete the [MANUS Linux USB and licensing setup](integrations/sharpa/README.md#official-manus-sdk-on-linux).
 
-Keep the extracted SDKs in a permanent directory such as `~/wave-assets`. The installer uses the SDKs in place. Use Wave 5.1.0 for CPython 3.10, the V4 retargeting package, and MANUS 3.2 for Linux.
+Run these commands on the Host PC with internet access for setup.
+
+```bash
+git clone -b feature/manus-sharpa-remote https://github.com/TechShare-inc/xr_teleoperate_ts.git
+cd xr_teleoperate_ts
+./ts_teleop setup
+./ts_teleop calibrate
+./ts_teleop check
+```
+
+Setup downloads [Wave 5.1.0](https://github.com/sharpa-robotics/sharpa-wave-sdk/releases/tag/v5.1.0), [Sharpa V4.0](https://github.com/sharpa-robotics/sharpa-manus-sdk/tree/b87bff567c82905dd591d91f08be59fb90a604df) and [MANUS Core 3.2.1 for Linux](https://www.manus-meta.com/resources/downloads) directly from their publishers. It verifies SHA-256 before extraction and reuses the files in `.local/teleop/wave-assets/` on subsequent runs. The SDKs and your calibration files stay local. No Git LFS or system-wide SDK installation is needed for this workflow.
+
+Setup creates a private Python environment and fills in missing files in `.local/teleop/` using the evaluated hand serials, glove IDs and profiles. Existing YAML, captures and `host.env` overrides take precedence. No environment activation is needed. Follow the [guided MANUS procedure](integrations/sharpa/README.md#guided-manus-calibration) for both gloves or select one with `./ts_teleop calibrate left` or `./ts_teleop calibrate right`. The optional check compares the pair and checks file paths without connecting to hardware.
+
+To use existing SDKs instead, run `./ts_teleop setup --assets ~/wave-assets`. Keep this directory in place. You can skip calibration if you supply matching captures for both gloves and the same SDK.
 
 ```text
 ~/wave-assets/
@@ -487,16 +501,6 @@ Keep the extracted SDKs in a permanent directory such as `~/wave-assets`. The in
   left-manus.cal, left-neutral.json     (optional matching pair)
   right-manus.cal, right-neutral.json   (optional matching pair)
 ```
-
-Run from the repository root on the Host PC.
-
-```bash
-./ts_teleop setup --assets ~/wave-assets
-./ts_teleop calibrate   # Skip when reusing matching glove and neutral captures
-./ts_teleop check
-```
-
-Setup creates a private Python environment and fills in missing files in `.local/teleop/` using the evaluated hand serials, glove IDs and profiles. Existing YAML, captures and `host.env` overrides take precedence. No environment activation is needed. Follow the [guided MANUS procedure](integrations/sharpa/README.md#guided-manus-calibration) for both gloves or select one with `./ts_teleop calibrate left` or `./ts_teleop calibrate right`. The optional check compares the pair and checks file paths without connecting to hardware.
 
 The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. For 3.1.1 or remote MANUS Core, calibrate in MANUS Core first and use `./ts_teleop calibrate-neutral` in place of `./ts_teleop calibrate`. Recapture neutral alignment when switching SDKs.
 

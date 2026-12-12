@@ -8,7 +8,7 @@ Activate a dedicated Python 3.10 virtual environment or Conda environment and ru
 
 ### Official MANUS SDK on Linux
 
-Extract the official MANUS 3.2 Linux SDK and pass its `Python` directory to setup. Follow the vendor’s Linux setup for USB dependencies, udev rules, and integrated SDK licensing. [MANUS Linux SDK](https://docs.manus-meta.com/3.2.0/Plugins/SDK/Linux/)
+Follow the [MANUS Linux SDK guide](https://docs.manus-meta.com/3.2.0/Plugins/SDK/Linux/) for USB dependencies, udev rules and integrated SDK licensing. The standard `./ts_teleop setup` command downloads the SDK automatically. For a custom Python environment, extract the MANUS 3.2 Linux SDK and pass its `Python` directory to the installer below.
 
 ```bash
 python integrations/sharpa/tools/setup_wave.py --manus-sdk /path/to/MANUS-SDK/Python
@@ -18,7 +18,7 @@ On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wa
 
 ### Guided MANUS calibration
 
-Use the official MANUS 3.2 Linux SDK in integrated mode on the Host PC. The commands below run from the repository root after [host setup](../../README.md#h2-plus-dual-hand-quick-start). On an existing site, check whether `.local/teleop/host.env` sets `WAVE_CLI` to a legacy environment. After installing 3.2 with `./ts_teleop setup --assets ~/wave-assets`, remove that override to select the new local environment. Keep any site YAML overrides.
+Use the official MANUS 3.2 Linux SDK in integrated mode on the Host PC. The commands below run from the repository root after [host setup](../../README.md#h2-plus-dual-hand-quick-start). On an existing site, check whether `.local/teleop/host.env` sets `WAVE_CLI` to a legacy environment. After installing 3.2 with `./ts_teleop setup`, remove that override to select the new local environment. Keep any site YAML overrides.
 
 1. Stop teleoperation. Leave the robot disconnected. Plug in the MANUS receiver and license key, put on the gloves and power them on.
 2. Run `./ts_teleop calibrate` for both hands, or append `left` or `right` for one. The wizard checks the glove IDs and sides from the selected YAML files.
