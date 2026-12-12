@@ -89,6 +89,7 @@ class RemoteWaveController:
             self.socket.connect(f"tcp://{host}:{PORT}")
             hello = self._call("hello", timeout=3)
             self.start_timeout = hello["start_timeout"]
+            self.supports_neutral = hello.get("neutral", False)
             self.endpoints = {
                 side: (f"tcp://{host}:{port}", node)
                 for side, (port, node) in hello["streams"].items()
@@ -136,8 +137,10 @@ class RemoteWaveController:
             time.sleep(0.05)
             result = self._call("tick")
 
-    def start(self, cancelled=None):
-        self._begin("start", cancelled)
+    def start(self, cancelled=None, *, neutral=False):
+        if neutral and not self.supports_neutral:
+            raise RuntimeError("Update the Host PC Wave service for --wave-neutral")
+        self._begin("start", cancelled, neutral=neutral)
 
     def replay_start(self, left, right):
         self._begin("replay", left=list(left), right=list(right))
@@ -163,14 +166,14 @@ class RemoteWaveController:
     def record_stop(self):
         self._call("record", episode=None)
 
-    def close(self) -> bool:
+    def close(self, *, neutral=False) -> bool:
         """Return true only after the host confirms standby for a started session."""
         if self.socket.closed:
             return False
         try:
             if not self.started:
                 return False
-            if self._call("stop", timeout=4).get("mode") != "standby":
+            if self._call("stop", timeout=6 if neutral else 4, neutral=neutral).get("mode") != "standby":
                 raise RuntimeError("Wave host did not confirm standby")
             return True
         finally:

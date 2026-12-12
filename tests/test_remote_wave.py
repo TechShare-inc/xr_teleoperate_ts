@@ -45,7 +45,10 @@ def test_remote_session(tmp_path, monkeypatch):
                 while not telemetry.recording_positions()[0]:
                     assert time.monotonic() < deadline, "no standby measurements"
                     time.sleep(0.01)
-                client.start()
+                for node in nodes.values():
+                    node.interface._backend.q.fill(0.25)
+                client.start(neutral=True)
+                assert all(node.neutral_reached for node in nodes.values())
                 assert all(node.active for node in nodes.values())
                 client.record_start("episode_0001")
                 client.tick()
@@ -57,7 +60,8 @@ def test_remote_session(tmp_path, monkeypatch):
                 with pytest.raises(RuntimeError, match="another XR"):
                     remote_wave.RemoteWaveController(local)
                 client.record_stop()
-                assert client.close() is True
+                assert client.close(neutral=True) is True
+                assert all(not node.interface._backend.q.any() for node in nodes.values())
                 assert all(node.paused for node in nodes.values())
             finally:
                 telemetry.close()

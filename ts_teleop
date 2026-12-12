@@ -18,6 +18,7 @@ Usage: ./ts_teleop COMMAND
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
   calibrate-neutral [left|right]
                          Capture only neutral alignment (also for legacy or remote).
+  wave-status            Read Wave joint limits and faults with Wave stopped.
   wave                   Register with Thor and wait for XR.
   wave --manual-network  Skip registration on a manually routed network.
   wave --standalone [SECONDS]
@@ -75,7 +76,7 @@ case "${1:-}:${2:-}" in
 esac
 
 case "${1:-}" in
-    wave|doctor|check|calibrate|calibrate-neutral|network)
+    wave|wave-status|doctor|check|calibrate|calibrate-neutral|network)
         if [[ -f "$site_dir/host.env" ]]; then
             # This is an optional, operator-owned Bash settings file.
             source "$site_dir/host.env"
@@ -127,17 +128,19 @@ case "${1:-help}" in
         "$venv/bin/python" "$tools_dir/wave_site.py" "$site_dir" "$assets"
         echo "Existing site files and host.env overrides are preserved. For first use run ./ts_teleop calibrate, then ./ts_teleop check."
         ;;
-    wave|doctor|check|calibrate|calibrate-neutral)
+    wave|wave-status|doctor|check|calibrate|calibrate-neutral)
         action="$1"
         shift
-        if [[ "$action" == wave ]]; then
+        if [[ "$action" == wave || "$action" == wave-status ]]; then
             network=(--relay "${WAVE_H2_IP:-192.168.125.163}")
             if [[ "${1:-}" == --manual-network ]]; then
                 shift
                 network=()
             fi
             mode=(--remote)
-            if [[ "${1:-}" == --standalone ]]; then
+            if [[ "$action" == wave-status ]]; then
+                (( $# == 0 )) || fail "Usage: ./ts_teleop wave-status [--manual-network]"
+            elif [[ "${1:-}" == --standalone ]]; then
                 shift
                 (( $# <= 1 )) || fail "Usage: ./ts_teleop wave --standalone [SECONDS]"
                 mode=(--seconds "${1:-0}")
@@ -194,6 +197,9 @@ case "${1:-help}" in
 from dexim.sharpa.node.config import load_config
 print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
             export LD_LIBRARY_PATH="$sdk_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        fi
+        if [[ "$action" == wave-status ]]; then
+            exec "$wave_cli" wave-status --config "$left_config" --config "$right_config" "${network[@]}"
         fi
         wave_cli="$(command -v -- "$wave_cli")"
         left_config="$(realpath -- "$left_config")"

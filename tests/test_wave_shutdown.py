@@ -43,7 +43,7 @@ def xr(monkeypatch):
         "right": ("tcp://host:5557", "sharpa-right"),
     }
 
-    def run(record, remote=False, expect_arm=True):
+    def run(record, remote=False, expect_arm=True, neutral=False):
         def start():
             press = ipc.call_args.kwargs["on_press"]
             press("r")
@@ -58,6 +58,8 @@ def xr(monkeypatch):
                 argv.extend(["--wave-endpoint", "tcp://127.0.0.1:5556"])
         if remote:
             argv.extend(["--wave-remote", "--wave-host", "192.168.125.103"])
+        if neutral:
+            argv.append("--wave-neutral")
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as result:
             runpy.run_path(str(script), run_name="__main__")
@@ -135,9 +137,10 @@ def test_episode_creation_failure_keeps_arm_control(xr):
 def test_remote_start_without_recording(xr):
     remote = xr.controller.return_value
     events = []
-    remote.close.side_effect = lambda: events.append("standby") or True
+    remote.close.side_effect = lambda **kw: events.append("standby") or True
     xr.arm.ctrl_dual_arm_go_home.side_effect = lambda: events.append("home")
     assert xr.run(record=False, remote=True) == 0
+    remote.close.assert_called_once_with(neutral=False)
     assert events == ["standby", "home"]
     xr.controller.assert_called_once()
     assert xr.controller.call_args.kwargs["host"] == "192.168.125.103"
@@ -145,10 +148,18 @@ def test_remote_start_without_recording(xr):
     xr.telemetry.assert_not_called()
 
 
+def test_clean_exit_requests_neutral(xr):
+    remote = xr.controller.return_value
+    assert xr.run(record=False, remote=True, neutral=True) == 0
+    assert remote.start.call_args.kwargs["neutral"]
+    remote.close.assert_called_once_with(neutral=True)
+
+
 def test_remote_heartbeat_failure_stops_xr(xr):
     remote = xr.controller.return_value
     remote.tick.side_effect = [None, RuntimeError("host unavailable")]
-    assert xr.run(record=False, remote=True) == 1
+    assert xr.run(record=False, remote=True, neutral=True) == 1
+    remote.close.assert_called_once_with(neutral=False)
     xr.arm.ctrl_dual_arm.assert_not_called()
     xr.arm.ctrl_dual_arm_go_home.assert_not_called()
     remote.close.assert_called_once()

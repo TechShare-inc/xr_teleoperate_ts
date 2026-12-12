@@ -228,6 +228,33 @@ def calibrate_neutral(config_path, output):
     click.echo(f"Saved neutral alignment: {output}")
 
 
+@sharpa_group.command(name="wave-status")
+@click.option("--config", required=True, multiple=True, type=click.Path(exists=True))
+@click.option("--relay", type=IPv4Address)
+def wave_status(config, relay):
+    """Read positions and faults with the controller stopped."""
+    from dexim.sharpa.interface.diagnostic import inspect_hand
+    from dexim.sharpa.network import register
+
+    configs = [_load(path) for path in config]
+    rows = []
+    ok = True
+    errors = (ValueError, RuntimeError, OSError, subprocess.CalledProcessError)
+    try:
+        with register(str(relay), timeout=5) if relay else nullcontext():
+            for member in configs:
+                try:
+                    ok &= inspect_hand(member, rows.append)
+                except errors as exc:
+                    rows.append(f"{member.sharpa.side}: {exc}")
+                    ok = False
+    except errors as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("\n".join(rows))
+    if not ok:
+        raise click.ClickException("Check Wave faults, readiness and limits above.")
+
+
 @sharpa_group.command(name="teleop")
 @click.option(
     "--config", "config_path", required=True, multiple=True,

@@ -167,6 +167,13 @@ class NativeBackend:
         if connected.sn != serial or connected.hand_side != expected_side:
             raise RuntimeError("connected identity differs from discovered hand")
 
+    def check_neutral(self, armed):
+        faults = self.hand.get_fault_code()
+        if any(code != self.sdk.FaultCode.NORMAL for code in faults):
+            raise RuntimeError(f"Wave neutral blocked by SDK faults: {faults}")
+        if not self.hand.is_hand_ready() or self._enabled() != armed:
+            raise RuntimeError("Wave is not ready for neutral positioning")
+
     def arm(self) -> np.ndarray:
         seeded = False
         try:

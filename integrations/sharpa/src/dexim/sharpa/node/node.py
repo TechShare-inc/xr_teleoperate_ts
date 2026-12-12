@@ -87,6 +87,8 @@ class SharpaControlNode(PubSubDeviceNode):
         self._replaying = False
         self._active = False
         self._paused = False
+        self.neutral_phase = None
+        self.neutral_reached = False
         self.pause_count = 0
         self.accepted_count = 0
         self.rejected_count = 0
@@ -131,6 +133,8 @@ class SharpaControlNode(PubSubDeviceNode):
         return self._paused and self.interface.stop_acknowledged and not self.fault
 
     def _invalidate(self, *, shutdown: bool = False) -> None:
+        self.neutral_phase = None
+        self.neutral_reached = False
         self._active = self._paused = False
         self._requested = self._armed = self._teleop_active = False
         self._ready_at = None
@@ -188,7 +192,9 @@ class SharpaControlNode(PubSubDeviceNode):
     def on_start(self) -> None:
         if self.fault or self.interface.fault:
             raise RuntimeError("fault requires explicit STANDBY before START")
+        neutral = self.neutral_phase
         self._invalidate()
+        self.neutral_phase = neutral
         # Latch the input source for this run. Reset the optimizer only when
         # entering live mode so PAUSE and replay never wait for a worker restart.
         self._replaying = self.replay_target is not None
@@ -352,6 +358,10 @@ class SharpaControlNode(PubSubDeviceNode):
                     self._ready_at = None
                     self._epoch_at, self._source_floor = now, self._wall()
                 return
+            if self.neutral_phase == "stop":
+                deadline = self._clock() + self.config.command_timeout_s
+                self._write_target(np.zeros(22), deadline)
+                return
             if self._replaying:
                 target = self.replay_target
                 if target is None:
@@ -425,6 +435,8 @@ class SharpaControlNode(PubSubDeviceNode):
             self._samples["solve_worker"].append(result.solve_time_s)
             self._result_due_at = None
             if not self._armed:
+                if self.neutral_phase == "start":
+                    self.interface.check_neutral()
                 self.interface.arm(self.generation)
                 self._armed = True
                 if self._clock() >= min(
@@ -443,6 +455,10 @@ class SharpaControlNode(PubSubDeviceNode):
                 self._input_at + self.config.input_timeout_s,
                 self._clock() + self.config.command_timeout_s,
             )
+            if self.neutral_phase:
+                # Keep source freshness and velocity limits while both hands open.
+                self._write_target(np.zeros(22), deadline)
+                return
             self._write_target(result.q, deadline)
             self._samples["sdk_ack_age"].append(self._clock() - result.submitted_at)
             source_stamp = self._frame_stamps.pop(result.frame_index, None)
@@ -474,7 +490,10 @@ class SharpaControlNode(PubSubDeviceNode):
             with self._stage("publish"):
                 self._publisher.publish_action(accepted)
         self.accepted_count += 1
-        self._active = True
+        if self.neutral_phase:
+            self.neutral_reached = not np.any(accepted)
+        else:
+            self._active = True
 
     def _poll_once(self, timeout_ms: int) -> None:
         # The core's fixed 5 ms control poll otherwise rounds a 120 Hz pipeline

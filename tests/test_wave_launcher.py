@@ -88,3 +88,12 @@ def test_recording_check_without_xr(launch, tmp_path):
     cwd, args = launch("check-recording")
     assert cwd == tmp_path
     assert args == ["-m", "teleop.check_recording"]
+
+
+def test_wave_status_uses_both_configs_without_starting_control(launch):
+    _, args = launch("wave-status")
+    assert args[0] == "wave-status" and args.count("--config") == 2
+    assert args[-2:] == ["--relay", "192.168.125.163"]
+    _, args = launch("wave-status", "--manual-network")
+    assert "--relay" not in args
+    launch("wave-status", "--standalone", status=2)

@@ -55,8 +55,21 @@ class Session:
         }
         self.start_timeout = max(c.control.start_countdown_sec for c in configs) + 5
         self.owner = None
+        self.open_hands = False
         self.episode = None
         self.mode = "standby"
+
+    def request_neutral(self, phase):
+        for node in self.nodes.values():
+            try:
+                node.interface.check_neutral()
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise RuntimeError(
+                    f"{node.config.sharpa.side} Wave neutral: {exc}"
+                ) from exc
+        for node in self.nodes.values():
+            node.neutral_reached = False
+            node.neutral_phase = phase
 
     def stop(self):
         before = {side: node.pause_count for side, node in self.nodes.items()}
@@ -84,6 +97,9 @@ class Session:
             print("XR heartbeat lost", flush=True)
             self.stop()
         elif self.mode == "starting":
+            if self.open_hands and all(n.neutral_reached for n in self.nodes.values()):
+                for node in self.nodes.values():
+                    node.neutral_phase = None
             if all(n.active for n in self.nodes.values()):
                 self.mode = self.requested
                 print(f"Wave {self.mode} active", flush=True)
@@ -95,11 +111,18 @@ class Session:
         if self.owner is not None and peer != self.owner:
             raise ValueError("another XR session is active")
         if cmd == "hello":
-            return {"streams": self.streams, "start_timeout": self.start_timeout}
+            return {
+                "streams": self.streams,
+                "start_timeout": self.start_timeout,
+                "neutral": True,
+            }
         if cmd in ("start", "replay"):
             if self.owner is not None:
                 raise ValueError("Wave already started")
             targets = _targets(request) if cmd == "replay" else {}
+            self.open_hands = cmd == "start" and request.get("neutral") is True
+            if self.open_hands:
+                self.request_neutral("start")
             for side, node in self.nodes.items():
                 node.replay_target = targets.get(side)
             self.owner = peer
@@ -109,7 +132,21 @@ class Session:
             self.control.send_multipart([b"control", b"START"])
         elif cmd == "stop":
             if self.owner is not None:
-                self.stop()
+                try:
+                    if (
+                        self.open_hands
+                        and self.mode == "tracking"
+                        and request.get("neutral") is True
+                    ):
+                        self.request_neutral("stop")
+                        deadline = time.monotonic() + 1.5
+                        while not all(n.neutral_reached for n in self.nodes.values()):
+                            self.check_nodes()
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError("Wave neutral command timed out")
+                            time.sleep(0.005)
+                finally:
+                    self.stop()
         elif self.owner is None:
             raise ValueError("Wave session ended, start again")
         elif cmd == "target" and self.mode == "replay":

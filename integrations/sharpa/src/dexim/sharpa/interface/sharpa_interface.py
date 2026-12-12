@@ -285,6 +285,9 @@ class SharpaInterface:
         with self._condition:
             return self._connected
 
+    def check_neutral(self) -> None:
+        self._call("check_neutral")
+
     def arm(self, generation: int) -> None:
         if type(generation) is not int:
             raise ValueError("generation must be an integer")
@@ -429,6 +432,14 @@ class SharpaInterface:
             return
         if not self._connected:
             raise RuntimeError("interface is disconnected")
+        if req.kind == "check_neutral":
+            if self._fault or self._stop_pending:
+                raise RuntimeError("Wave neutral blocked by fault or pending stop")
+            self.model.validate(np.zeros(22))
+            self.model.validate(self._sample().q)
+            if self._hardware:
+                self._backend.check_neutral(self._armed)
+            return
         if req.kind == "read":
             return self._sample()
         if req.kind == "arm":

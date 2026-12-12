@@ -131,6 +131,8 @@ if __name__ == '__main__':
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
     parser.add_argument('--wave-remote', action='store_true', help='Start and stop the Wave host from XR')
+    parser.add_argument('--wave-neutral', action='store_true',
+                        help='Command open hands on live start and normal exit')
     parser.add_argument('--wave-host', help='Wave Host PC IP (default: auto-discover)')
     parser.add_argument('--wave-endpoint', help='Left Wave telemetry endpoint published by the Host PC')
     parser.add_argument('--wave-node-id', default='sharpa-left', help='Left Wave node ID')
@@ -169,6 +171,8 @@ if __name__ == '__main__':
         )
         if endpoint is not None
     }
+    if args.wave_neutral and not args.wave_remote:
+        parser.error("--wave-neutral requires --wave-remote.")
     if args.wave_host is not None and not args.wave_remote:
         parser.error("--wave-host requires --wave-remote.")
     if args.wave_remote:
@@ -403,7 +407,7 @@ if __name__ == '__main__':
                     tv_wrapper.render_to_xr(head_img.bgr)
 
         if not STOP and remote_wave is not None:
-            remote_wave.start(cancelled=lambda: STOP)
+            remote_wave.start(cancelled=lambda: STOP, neutral=args.wave_neutral)
         if not STOP:
             logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
 
@@ -689,7 +693,9 @@ if __name__ == '__main__':
             if RECORD_RUNNING:
                 save_recording(session_failure)
             try:
-                wave_stopped = remote_wave.close()
+                wave_stopped = remote_wave.close(
+                    neutral=args.wave_neutral and STOP and session_failure is None
+                )
             except Exception as exc:
                 logger_mp.error(f"Wave shutdown failed: {exc}")
                 exit_status = 1

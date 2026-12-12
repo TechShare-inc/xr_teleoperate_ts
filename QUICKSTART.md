@@ -60,6 +60,10 @@ Open the Thor XR page on the headset and confirm live video and controller track
 
 In the **Thor XR terminal**, press **r** to start tracking, **s** to start recording, **s** again to save, and **q** to stop. On normal exit, the arms return home once both Wave hands confirm standby. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay.
 
+### Optional open-hand motion
+
+With both machines updated, append `--wave-neutral` to the Thor XR command. Keep both hands clear. On **r**, the controller commands Sharpa's open pose (all 22 targets at zero radians) before following the gloves. On normal **q** during tracking, it commands the same pose before disabling. The velocity limits still apply. SDK acknowledgement confirms the target, not the final physical position. Registration, replay, faults and lost connections never request this return.
+
 ## Check recording without motion
 
 With only the camera service running, use `./ts_teleop check-recording` on Thor. It writes five seconds of three-camera JPEGs at 30 Hz to a temporary folder on the episode filesystem, checks the saved images, and removes the test files. It does not connect to the robot or Wave.
@@ -67,3 +71,5 @@ With only the camera service running, use `./ts_teleop check-recording` on Thor.
 ## If startup fails
 
 Run `./ts_teleop doctor` on the Host PC with the relay running. It checks tools, configuration, USB permissions and the relay TCP port without moving hardware or changing routes. It cannot verify the license or hand readiness. After a Wi-Fi address change, restart Wave and XR. Leave the automatic relay running.
+
+For a Wave readiness error, stop XR and Wave, leave the Thor relay running and run `./ts_teleop wave-status` on the Host PC. It uses the usual relay and temporary routes, reads both hands without motor commands, and reports SDK faults and joint limits in radians. The last column shows signed deviations in degrees. A nonzero exit means the snapshot failed or a hand was enabled, unready, reporting faults or outside its limits. Resolve the reported condition before retrying. Neutral positioning does not clear faults or recalibrate the device.
