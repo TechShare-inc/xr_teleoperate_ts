@@ -9,19 +9,18 @@
 
 ## First time on Thor
 
-Keep this checkout on the robot when switching Host PCs. Run once on Thor with Git access to the repository.
+Keep this checkout on the robot when switching Host PCs. Run once on JetPack as your normal user with internet and Git access. Setup uses sudo only for missing system packages.
 
 ```bash
 git clone -b feature/manus-sharpa-remote https://github.com/TechShare-inc/xr_teleoperate_ts.git
 cd xr_teleoperate_ts
-git submodule update --init --recursive
+./ts_teleop setup thor
+./ts_teleop doctor thor
 ```
 
-1. Follow sections 1.1 and 1.2 of the [README](README.md) for the XR environment, TeleImager, TeleVuer, headset certificates and Unitree SDK. Use the checkout above and skip the upstream clone. Install `pyzmq` and `msgpack` in the XR environment with `python -m pip install pyzmq msgpack`.
-2. Follow [Thor camera setup](README.md#thor-camera-setup) for the separate JetPack camera environment. The camera launcher selects it automatically.
-3. Confirm `ip` and `iptables` are installed and the USB Ethernet adapter has `192.168.125.163` on the robot router.
+Setup prepares TeleVuer, Unitree DDS, XR and the JetPack camera environment. It reuses your XR certificate pair or generates a self-signed pair for `192.168.123.164`. For a different headset-facing address or existing Python environments, see [Thor settings](README.md#thor-camera-setup) before setup. Complete headset certificate trust on the headset.
 
-The `setup` and `doctor` commands are Host PC tools. Thor needs neither the MANUS nor the Sharpa SDKs.
+Confirm Thor's USB Ethernet adapter has `192.168.125.163` on the robot router. The doctor reports `WAIT` for offline devices or services. Resolve `FAIL` entries before the demo. Setup leaves networking and service startup to the operator.
 
 ## First time on a Host PC
 
@@ -46,14 +45,14 @@ Expect both hands to report valid. Keep the directory in place. Recalibrate when
 
 ## Start the demo
 
-Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connects to the same router at `192.168.125.163`. Keep both clocks synchronized for recording. Run each command in its own terminal. On Thor, start in `xr_teleoperate_ts/` and activate the XR environment in the XR terminal. On the Host PC, start in `ts-wave-host/` or the checkout root.
+Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connects to the same router at `192.168.125.163`. Keep both clocks synchronized for recording. Run each command in its own terminal. On Thor, start in `xr_teleoperate_ts/`. The launcher selects both Python environments automatically. On the Host PC, start in `ts-wave-host/` or the checkout root.
 
 | Where | Command | Wait for |
 |---|---|---|
 | Thor | `sudo ./ts_teleop relay` | Listening for a Host PC |
 | Host PC | `./ts_teleop wave` | Wave ready in standby |
 | Thor | `./ts_teleop camera` | Head and both wrists ready |
-| Thor, XR environment | `./ts_teleop xr --record --task-name demo` | XR start prompt |
+| Thor | `./ts_teleop xr --record --task-name demo` | XR start prompt |
 
 Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs. Clear the work area and have the robot stop control within reach.
 

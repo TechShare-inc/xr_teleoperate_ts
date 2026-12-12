@@ -510,17 +510,25 @@ The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, 
 
 #### Thor camera setup
 
-TeleImager ships in this checkout. On Thor with JetPack, run these commands once from the repository root. The separate camera environment uses the system Python so it can load the Jetson GStreamer bindings.
+Use the full checkout on JetPack ARM64. Run `./ts_teleop setup thor` once as your usual user, then `./ts_teleop doctor thor`. See the [quick start](QUICKSTART.md#first-time-on-thor) for the two-machine workflow. Internet access is needed during installation. Setup uses apt for missing packages, initializes only the required TeleVuer submodule and keeps the rest under `.local/teleop/`.
+
+- `xr/` uses a local micromamba environment with Python 3.10, Pinocchio 3.1.0, CasADi 3.6.7, Unitree SDK2 and the bundled TeleImager client. The installer builds CycloneDDS 0.10.5 locally for the 0.10.2 Python binding.
+- `camera/` uses the JetPack system Python with system packages for GStreamer and the TeleImager `thor` extra.
+- The relay runs on system Python. Start each process manually. No environment activation is needed.
+
+For an existing installation, create `.local/teleop/thor.env` before setup. Only set the overrides you need. The launcher reads this Bash file for XR, replay, camera, setup and doctor. A custom interpreter tells setup to check that environment and leave its packages alone.
 
 ```bash
-sudo apt install python3-venv python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-/usr/bin/python3 -m venv --system-site-packages .local/teleop/camera
-.local/teleop/camera/bin/python -m pip install -e './teleop/teleimager[thor]'
-gst-inspect-1.0 nvarguscamerasrc
-gst-inspect-1.0 nvvidconv
+# TS_THOR_IP=192.168.123.164
+# WAVE_XR_PYTHON=/absolute/path/to/xr/bin/python
+# TS_CAMERA_PYTHON=/absolute/path/to/camera/bin/python
+# XR_TELEOP_CERT=/absolute/path/to/cert.pem
+# XR_TELEOP_KEY=/absolute/path/to/key.pem
 ```
 
-The last two commands check JetPack's NVIDIA camera plugins. The launcher automatically selects this environment. Set `TS_CAMERA_PYTHON` to use another interpreter. Keep the XR environment for `./ts_teleop xr`.
+Setup generates a self-signed certificate only when both default files are absent and no custom paths are configured. Set `TS_THOR_IP` to the headset-facing IPv4 address before first setup. Use the certificate procedure in section 1.1 for headsets requiring a trusted CA. Existing keys and certificates are preserved. If you change addresses, supply a matching pair.
+
+The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates, camera device paths, local addresses, the camera configuration port and the relay's registered Host PC. `WAIT` denotes runtime checks and does not fail installation. A registered host can still be initializing. Wait for Wave ready on the Host PC.
 
 Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
 

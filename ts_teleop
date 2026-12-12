@@ -11,6 +11,8 @@ usage() {
     cat <<'EOF'
 Usage: ./ts_teleop COMMAND
 
+  setup thor             Prepare XR, cameras and certificates on JetPack.
+  doctor thor            Check the Thor installation and runtime services.
   setup [--assets DIR] [--legacy-manus]
                          Download SDKs or use DIR and prepare the H2-Plus host.
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
@@ -32,7 +34,7 @@ Usage: ./ts_teleop COMMAND
   replay EPISODE [OPTIONS]
                          Replay a recorded episode from Thor.
 
-Host PC settings can be set in .local/teleop/host.env. See the README runbook.
+Local settings live in .local/teleop/host.env or .local/teleop/thor.env.
 EOF
 }
 
@@ -40,6 +42,36 @@ fail() {
     printf '%s\n' "$*" >&2
     exit 2
 }
+
+# Keep the root relay independent of operator-owned Bash configuration.
+case "${1:-}:${2:-}" in
+    setup:thor|doctor:thor|xr:*|camera:*|replay:*)
+        if [[ "$1" == setup || "$1" == doctor ]]; then
+            (( $# == 2 )) || fail "Usage: ./ts_teleop $1 thor"
+            [[ -f "$repo_dir/tools/doctor_thor.py" ]] ||
+                fail "Thor requires the full repository checkout. See QUICKSTART.md."
+        fi
+        if [[ -f "$site_dir/thor.env" ]]; then
+            source "$site_dir/thor.env"
+        fi
+        export XR_TELEOP_CERT XR_TELEOP_KEY TS_THOR_IP
+        export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
+        export WAVE_XR_PYTHON TS_CAMERA_PYTHON
+        if [[ -z "${WAVE_XR_PYTHON:-}" && -x "$site_dir/xr/bin/python" ]]; then
+            export WAVE_XR_PYTHON="$site_dir/xr/bin/python"
+        fi
+        if [[ "$1" == setup || "$1" == doctor ]]; then
+            cd -- "$repo_dir"
+            if [[ "$1" == setup ]]; then
+                exec bash tools/setup_thor.sh
+            fi
+            exec /usr/bin/python3 tools/doctor_thor.py
+        fi
+        if [[ "$1" != camera && "${WAVE_XR_PYTHON:-}" == "$site_dir/xr/bin/python" ]]; then
+            export LD_LIBRARY_PATH="$site_dir/dds/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        fi
+        ;;
+esac
 
 case "${1:-}" in
     wave|doctor|check|calibrate|calibrate-neutral|network)
@@ -199,7 +231,6 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
     camera)
         shift
         cd -- "$repo_dir"
-        export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
         camera_python="$site_dir/camera/bin/python"
         if [[ ! -x "$camera_python" ]]; then camera_python=python3; fi
         exec "${TS_CAMERA_PYTHON:-$camera_python}" -m teleimager.image_server "$@"
@@ -211,6 +242,7 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         ;;
     xr)
         options=()
+        if [[ -n "${TS_THOR_IP:-}" ]]; then options+=(--img-server-ip "$TS_THOR_IP"); fi
         shift
         remote=(--wave-remote)
         while (( $# )); do
@@ -228,7 +260,6 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
             esac
             shift
         done
-        export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
         cd -- "$repo_dir/teleop"
         exec "${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py \
             --arm H2 --ee sharpa_wave "${remote[@]}" "${options[@]}"
