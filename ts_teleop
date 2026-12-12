@@ -31,6 +31,7 @@ Usage: ./ts_teleop COMMAND
   camera [OPTIONS]       Start the TeleImager camera service on Thor.
   xr [--host IP] [--record] [XR OPTIONS]
                          Move H2 arms to standby on launch. Press r to start tracking.
+  check-recording        Test three-camera recording on Thor without robot control.
   replay EPISODE [OPTIONS]
                          Replay a recorded episode from Thor.
 
@@ -45,7 +46,7 @@ fail() {
 
 # Keep the root relay independent of operator-owned Bash configuration.
 case "${1:-}:${2:-}" in
-    setup:thor|doctor:thor|xr:*|camera:*|replay:*)
+    setup:thor|doctor:thor|xr:*|camera:*|replay:*|check-recording:*)
         if [[ "$1" == setup || "$1" == doctor ]]; then
             (( $# == 2 )) || fail "Usage: ./ts_teleop $1 thor"
             [[ -f "$repo_dir/tools/doctor_thor.py" ]] ||
@@ -234,6 +235,11 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         camera_python="$site_dir/camera/bin/python"
         if [[ ! -x "$camera_python" ]]; then camera_python=python3; fi
         exec "${TS_CAMERA_PYTHON:-$camera_python}" -m teleimager.image_server "$@"
+        ;;
+    check-recording)
+        (( $# == 1 )) || fail "Usage: ./ts_teleop check-recording"
+        cd -- "$repo_dir"
+        exec "${WAVE_XR_PYTHON:-python3}" -m teleop.check_recording
         ;;
     replay)
         shift

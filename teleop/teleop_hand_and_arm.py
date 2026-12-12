@@ -96,15 +96,23 @@ def recording_images(camera_config, head, left, right):
     ):
         if not camera_config[camera]["enable_zmq"]:
             continue
-        if frame is None or frame.bgr is None or not frame.bgr.size:
-            missing.append(camera)
-            continue
-        image = frame.bgr
-        if camera == "head_camera" and binocular:
-            half = image.shape[1] // 2
-            views = (image[:, :half], image[:, half:])
+        split = camera == "head_camera" and binocular
+        # TeleImager provides immutable JPEGs paired with their receipt timestamps.
+        if frame is not None and not split and hasattr(frame, "jpg"):
+            if not frame.jpg:
+                missing.append(camera)
+                continue
+            views = (frame.jpg,)
         else:
-            views = (image,)
+            image = frame.bgr if frame is not None else None
+            if image is None or not image.size:
+                missing.append(camera)
+                continue
+            if split:
+                half = image.shape[1] // 2
+                views = (image[:, :half], image[:, half:])
+            else:
+                views = (image,)
         stamp = getattr(frame, "timestamp", None)
         for offset, view in enumerate(views):
             key = f"color_{index + offset}"
@@ -206,10 +214,12 @@ if __name__ == '__main__':
             listen_keyboard_thread.start()
 
         # image client
-        img_client = ImageClient(host=args.img_server_ip, request_bgr=True)
+        img_client = ImageClient(host=args.img_server_ip, request_bgr=False)
         camera_config = img_client.get_cam_config()
         logger_mp.debug(f"Camera config: {camera_config}")
         xr_need_local_img = not (args.display_mode == 'pass-through' or camera_config['head_camera']['enable_webrtc'])
+
+        decode_head = xr_need_local_img or (args.record and camera_config['head_camera']['binocular'])
 
         # televuer_wrapper: obtain hand pose data from the XR device and transmit the robot's head camera image to the XR device.
         tv_wrapper = TeleVuerWrapper(use_hand_tracking=args.input_mode == "hand", 
@@ -388,7 +398,7 @@ if __name__ == '__main__':
                 break
             time.sleep(0.033)
             if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
-                head_img = img_client.get_head_frame()
+                head_img = img_client.get_head_frame(request_bgr=decode_head)
                 if head_img is not None and head_img.bgr is not None:
                     tv_wrapper.render_to_xr(head_img.bgr)
 
@@ -409,7 +419,7 @@ if __name__ == '__main__':
             # get image
             if camera_config['head_camera']['enable_zmq']:
                 if args.record or xr_need_local_img:
-                    head_img = img_client.get_head_frame()
+                    head_img = img_client.get_head_frame(request_bgr=decode_head)
                 if xr_need_local_img and head_img is not None and head_img.bgr is not None:
                     tv_wrapper.render_to_xr(head_img.bgr)
             if camera_config['left_wrist_camera']['enable_zmq']:

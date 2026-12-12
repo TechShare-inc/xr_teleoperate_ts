@@ -265,9 +265,14 @@ class EpisodeWriter:
 
         # Save images
         if colors:
-            for idx_color, (color_key, color) in enumerate(colors.items()):
+            for color_key, color in colors.items():
                 color_name = f"{str(idx).zfill(6)}_{color_key}.jpg"
-                if not cv2.imwrite(os.path.join(self.color_dir, color_name), color):
+                path = os.path.join(self.color_dir, color_name)
+                if isinstance(color, bytes):
+                    # Keep the camera JPEG intact. Only split stereo views need encoding.
+                    with open(path, "wb") as image:
+                        image.write(color)
+                elif not cv2.imwrite(path, color):
                     raise OSError(f"Cannot save color image {color_name}")
                 item_data["colors"][color_key] = os.path.join("colors", color_name)
 

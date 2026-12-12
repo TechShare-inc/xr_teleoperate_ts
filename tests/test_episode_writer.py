@@ -160,3 +160,15 @@ def test_unwritable_destination_allows_retry(recorder, tmp_path):
     assert recorder.create_episode()
     assert recorder.error is None
     assert recorder.add_item({})
+
+
+def test_camera_jpegs_saved_unchanged(recorder):
+    pictures = {f"color_{i}": b"\xff\xd8" + bytes([i]) + b"\xff\xd9" for i in range(3)}
+    assert recorder.add_item(dict(pictures))
+    wait_for_save(recorder)
+    episode = read_episode(recorder)
+    assert "incomplete_reason" not in episode
+    (frame,) = episode["data"]
+    for key, jpg in pictures.items():
+        assert (Path(recorder.episode_dir) / frame["colors"][key]).read_bytes() == jpg
+    sys.modules["cv2"].imwrite.assert_not_called()

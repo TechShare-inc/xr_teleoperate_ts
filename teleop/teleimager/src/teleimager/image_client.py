@@ -931,8 +931,12 @@ class ImageClient:
     def get_cam_config(self):
         return self._cam_config
 
-    def get_head_frame(self):
-        return self._subscriber_manager.subscribe(self._host, self._cam_config['head_camera']['zmq_port'], request_bgr=self._request_bgr)
+    def get_head_frame(self, *, request_bgr=False):
+        """Allow local rendering or stereo splitting without decoding the wrists."""
+        return self._subscriber_manager.subscribe(
+            self._host, self._cam_config['head_camera']['zmq_port'],
+            request_bgr=self._request_bgr or request_bgr,
+        )
 
     def get_left_wrist_frame(self):
         return self._subscriber_manager.subscribe(self._host, self._cam_config['left_wrist_camera']['zmq_port'], request_bgr=self._request_bgr)

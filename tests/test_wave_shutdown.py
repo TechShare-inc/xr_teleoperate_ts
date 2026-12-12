@@ -216,3 +216,29 @@ def test_remote_recording_retries_after_failed_start(xr):
 def test_host_missing_before_arm_control(xr):
     xr.controller.side_effect = RuntimeError("Wave host unavailable")
     assert xr.run(record=False, remote=True, expect_arm=False) == 1
+
+
+def test_webrtc_recording_uses_three_jpegs_without_decoding(xr):
+    xr.writer.return_value.episode_id = 0
+    xr.telemetry.return_value.recording_positions.return_value = ([0.1] * 22, [0.2] * 22)
+    camera = xr.camera
+    camera.get_cam_config.return_value = {
+        "head_camera": {
+            "enable_zmq": True, "binocular": False, "enable_webrtc": True,
+            "image_shape": (1080, 1920), "webrtc_port": 60001,
+        },
+        "left_wrist_camera": {"enable_zmq": True},
+        "right_wrist_camera": {"enable_zmq": True},
+    }
+    images = {}
+    for i, fetch in enumerate((camera.get_head_frame, camera.get_left_wrist_frame,
+                               camera.get_right_wrist_frame)):
+        images[f"color_{i}"] = bytes([i])
+        fetch.return_value = SimpleNamespace(jpg=images[f"color_{i}"], timestamp=100+i)
+    assert xr.run(record=True, remote=True) == 0
+    client = sys.modules["teleimager.image_client"].ImageClient
+    assert client.call_args.kwargs["request_bgr"] is False
+    camera.get_head_frame.assert_called_once_with(request_bgr=False)
+    frame = xr.writer.return_value.add_item.call_args.kwargs
+    assert frame["colors"] == images
+    assert frame["camera_timestamps"] == {"color_0": 100, "color_1": 101, "color_2": 102}

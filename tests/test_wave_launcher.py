@@ -82,3 +82,9 @@ def test_camera_runs_bundled_server(launch, tmp_path):
     cwd, args = launch("camera", "--no-affinity")
     assert cwd == tmp_path
     assert args == ["-m", "teleimager.image_server", "--no-affinity"]
+
+
+def test_recording_check_without_xr(launch, tmp_path):
+    cwd, args = launch("check-recording")
+    assert cwd == tmp_path
+    assert args == ["-m", "teleop.check_recording"]
