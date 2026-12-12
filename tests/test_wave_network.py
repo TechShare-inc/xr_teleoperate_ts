@@ -1,7 +1,6 @@
 """Real loopback registration and discovery with OS routing and hardware stubbed."""
 
 import socket
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -33,15 +32,6 @@ def test_registration_and_dhcp_replacement(monkeypatch, host_first):
     monkeypatch.setattr(network, "WAVE_STREAMS", ())
     host = "127.0.0.2"
     events = []
-    stop = threading.Event()
-    select = relay.select.select
-
-    def poll(readers, *args):
-        if stop.is_set():
-            raise InterruptedError("test finished")
-        return select(readers, [], [], 0.05)
-
-    monkeypatch.setattr(relay, "select", SimpleNamespace(select=poll))
 
     def routes(address, *, configure):
         assert configure and address == gateway
@@ -62,7 +52,9 @@ def test_registration_and_dhcp_replacement(monkeypatch, host_first):
             pending = workers.submit(stack.enter_context, first)
             wait_for(lambda: events)
             time.sleep(0.05)
-        service = workers.submit(relay.relay, None, gateway, False)
+        supervisor, reader = socket.socketpair()
+        stack.enter_context(reader)
+        service = workers.submit(relay.relay, None, gateway, False, reader)
         try:
             if host_first:
                 link = pending.result(timeout=5)
@@ -90,13 +82,12 @@ def test_registration_and_dhcp_replacement(monkeypatch, host_first):
             link.close()
             wait_for(lambda: xr.registered_host() == "")
             assert events[-1] == ("disable", "127.0.0.2")
-            with network.register(gateway):
-                assert xr.registered_host() == host
-            wait_for(lambda: events[-1] == ("disable", host))
+            stack.enter_context(network.register(gateway))
+            assert xr.registered_host() == host
         finally:
-            stop.set()
-            with pytest.raises(InterruptedError):
-                service.result(timeout=3)
+            supervisor.close()
+            service.result(timeout=3)
+        assert events[-1] == ("disable", host)
 
 
 def test_route_setup_only_adds_missing_hand(monkeypatch):

@@ -13,6 +13,7 @@ Usage: ./ts_teleop COMMAND
 
   setup thor             Prepare XR, cameras and certificates on JetPack.
   doctor thor            Check the Thor installation and runtime services.
+  thor [XR OPTIONS]      Run cameras, relay and interactive XR together on Thor.
   setup [--assets DIR] [--legacy-manus]
                          Download SDKs or use DIR and prepare the H2-Plus host.
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
@@ -31,7 +32,7 @@ Usage: ./ts_teleop COMMAND
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start the TeleImager camera service on Thor.
   xr [--host IP] [--record] [XR OPTIONS]
-                         Move H2 arms to standby on launch. Press r to start tracking.
+                         Move H2 arms to standby on launch. Press Space to track.
   check-recording        Test three-camera recording on Thor without robot control.
   replay EPISODE [OPTIONS]
                          Thor replay. Space starts/pauses, H homes, Q exits.
@@ -85,6 +86,13 @@ case "${1:-}" in
 esac
 
 case "${1:-help}" in
+    thor)
+        shift
+        [[ -f "$repo_dir/tools/thor_session.py" ]] ||
+            fail "Thor requires the full repository checkout. See QUICKSTART.md."
+        cd -- "$repo_dir"
+        exec /usr/bin/python3 -m tools.thor_session "$@"
+        ;;
     package)
         (( $# == 1 )) || fail "Usage: ./ts_teleop package"
         exec bash "$tools_dir/package_wave.sh"
@@ -228,7 +236,9 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
     relay)
         shift
         args=()
-        if (( $# )); then
+        if [[ $# == 1 && "$1" == --watch-stdin ]]; then
+            args=(--watch-stdin)
+        elif (( $# )); then
             (( $# <= 2 )) && [[ "${2:---configure}" == --configure ]] ||
                 fail "Usage: sudo ./ts_teleop relay [HOST_PC_IP [--configure]]"
             args=(--host "$@")

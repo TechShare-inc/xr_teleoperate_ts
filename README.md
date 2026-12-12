@@ -536,22 +536,24 @@ Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against
 
 Connect the Host PC by Wi-Fi to the router on the same `192.168.125.0/24` LAN as Thor's USB Ethernet adapter (`192.168.125.163`). Disable client isolation on this trusted robot LAN. The Host PC needs NetworkManager with permission to modify the active connection. Thor needs `ip` and `iptables`.
 
-Run each command from the repository root in its own terminal. Start the relay and Wave host in either order within 90 seconds. Leave them and the camera service open across XR sessions.
+Use one terminal on each machine. **Clear the workspace before launching Thor. XR moves the arms to standby on startup.**
 
 | Machine | Command | Purpose |
 |---|---|---|
-| Thor | `sudo ./ts_teleop relay` | Wait for the Host PC and configure temporary forwarding for both hands. |
-| Host PC | `./ts_teleop wave` | Set up the routes, register with Thor, then prepare MANUS, Sharpa V4 and both Waves. Wait for “Wave ready” in disarmed standby. |
-| Thor | `./ts_teleop camera` | Start the head and wrist cameras. Wait for all three to report ready. |
-| Thor | `./ts_teleop xr --record` | Discover the host, initialize XR and enable recording. Omit `--record` for tracking alone. |
+| Thor | `./ts_teleop thor --record --task-name demo` | Start cameras and relay, then run interactive XR. Only the relay uses sudo. |
+| Host PC | `./ts_teleop wave` | Start manually when Thor reports the relay is listening. Wait for Wave standby. |
 
-For the H2 remote Wave demo, use the [Thor keyboard controls](QUICKSTART.md#thor-keyboard-controls). Update both machines and restart the Host PC service first. Launching XR moves the H2 arms to standby. **Space** starts or pauses tracking. **R** toggles recording. **H** returns to standby and **Q** exits XR. Both save an active recording and wait for Wave standby confirmation before returning the arms home. A lost session or unconfirmed stop skips this return. See [replay controls](QUICKSTART.md#replay-an-episode-on-thor) for playback and automatic return.
+The Thor launcher forwards options to XR. Omit `--record` for tracking alone. **H** keeps all services running between takes. **Q** lets XR finish shutdown, then stops cameras and relay. This disconnects Wave, so repeat both commands for the next session. Find `camera.log` and `relay.log` in the printed session directory under `.local/teleop/runs/`.
+
+For debugging or switching between XR and replay, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record` in separate Thor terminals. Start Wave manually after the relay starts. These standalone services stay up when XR exits. Stop them before using `./ts_teleop thor`.
+
+For the H2 remote Wave demo, use the [Thor keyboard controls](QUICKSTART.md#thor-keyboard-controls). **Space** starts or pauses tracking. **R** toggles recording. **H** returns to standby and **Q** exits XR. Both save an active recording and wait for Wave standby confirmation before returning the arms home. A lost session or unconfirmed stop skips this return. See [replay controls](QUICKSTART.md#replay-an-episode-on-thor) for playback and automatic return.
 
 Thor owns the session, arm IK, cameras and dataset. Use XR controllers for wrist tracking by default or `--input-mode hand` for optical hand tracking. The Host PC keeps the glove-to-hand loop local. It acknowledges episode boundaries and streams joint measurements and accepted targets. Only Thor writes the episode.
 
 Thor learns the Host PC address from a TCP registration on port 5579. XR queries the local relay over loopback, checks the registered service over UDP 5578, then connects directly for control on TCP 5578 and telemetry on TCP 5556 and 5557. The service binds to the Host PC address used to reach Thor. Keep this LAN isolated and restrict access to these peers. Registration and control are unauthenticated. Thor needs `pyzmq` and `msgpack` in its XR environment. Synchronize the clocks for recording and replay.
 
-After a DHCP change, stop the old Wave process and rerun `./ts_teleop wave`, then restart XR. The automatic relay stays running and accepts the new address. A second Host PC cannot replace a live registration. Use `./ts_teleop xr --host IP` to select an already running service directly. See [manual networking and rollback](integrations/sharpa/H2-plus-wave-network.md).
+After a DHCP change, restart the managed session and Wave. A standalone relay can stay running and accept the new address. A second Host PC cannot replace a live registration. Use `./ts_teleop xr --host IP` to select an already running service directly. See [manual networking and rollback](integrations/sharpa/H2-plus-wave-network.md).
 
 A lost XR heartbeat for one second returns the hands to standby. Restart XR and explicitly start a new session. A hardware or MANUS fault can end the host process. Check its printed report under `.local/teleop/runs/` before restarting. A recording failure alone leaves tracking available.
 

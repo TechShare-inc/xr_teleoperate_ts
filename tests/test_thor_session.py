@@ -1,0 +1,147 @@
+"""Exercise the supervisor in a real foreground terminal with fake hardware."""
+
+import os
+import pty
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+HARNESS = """
+import os, sys, fcntl, termios
+from pathlib import Path
+from tools import thor_session as session
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+session.os.geteuid = lambda: 1000
+session.SITE = Path.cwd()
+session.LAUNCHER = Path.cwd() / "launcher"
+session.camera_online = lambda: Path("camera.ready").exists()
+session.relay_host = lambda: b"waiting" if Path("relay.ready").exists() else None
+sys.exit(session.main(["--record", "--task-name", "test demo"]))
+"""
+CHILD = """#!/usr/bin/python3
+import os, signal, sys, time, tty
+from pathlib import Path
+name = sys.argv[1]
+def event(message):
+    with open("events", "a") as f:
+        print(name, message, file=f)
+event("starting")
+if name == "relay":
+    assert sys.argv[2:] == ["--watch-stdin"]
+    Path("relay.ready").touch()
+    if os.getenv("FAIL") == "relay":
+        while not Path("crash").exists():
+            time.sleep(.02)
+        print("relay lost")
+        sys.exit(4)
+    assert sys.stdin.read() == ""
+elif name == "camera":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    Path("camera.ready").touch()
+    if os.getenv("FAIL") == "startup":
+        print("wrist unavailable")
+        sys.exit(2)
+    print("[Image Server] Running...", flush=True)
+    try:
+        while os.getenv("FAIL") != "crash" or not Path("crash").exists():
+            time.sleep(.02)
+        sys.exit(3)
+    finally:
+        event("stopped")
+else:
+    assert sys.argv[2:] == ["--record", "--task-name", "test demo"]
+    assert os.tcgetpgrp(0) == os.getpgrp()
+    tty.setcbreak(0)
+    try:
+        event("ready")
+        if os.getenv("FAIL") == "xr":
+            sys.exit(5)
+        while True:
+            key = os.read(0, 1)
+            event(repr(key))
+            if key == b"q":
+                break
+    except KeyboardInterrupt:
+        event("interrupted")
+    time.sleep(.1)
+event("stopped")
+"""
+
+
+@pytest.mark.parametrize(
+    "action", ["q", "ctrl-c", "crash", "startup", "conflict", "term", "relay", "xr"]
+)
+def test_session(tmp_path, action):
+    for name, code in [
+        ("launcher", CHILD),
+        (
+            "sudo",
+            '#!/bin/sh\n[ "$1" = -v ] && exit 0\n[ "$1" = -n ] || exit 1\nshift\nexec "$@"\n',
+        ),
+    ]:
+        path = tmp_path / name
+        path.write_text(code)
+        path.chmod(0o755)
+    events = tmp_path / "events"
+    events.touch()
+    if action == "conflict":
+        (tmp_path / "relay.ready").touch()
+    master, slave = pty.openpty()
+    process = subprocess.Popen(
+        ["/usr/bin/python3", "-c", HARNESS],
+        cwd=tmp_path,
+        stdin=slave,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={"PATH": str(tmp_path), "PYTHONPATH": str(ROOT), "FAIL": action},
+    )
+    try:
+        if action not in ("startup", "conflict"):
+            deadline = time.monotonic() + 5
+            while "xr ready" not in events.read_text() and process.poll() is None:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            if action in ("crash", "relay"):
+                (tmp_path / "crash").touch()
+            elif action == "term":
+                process.terminate()
+            elif action != "xr":
+                os.write(master, b" r?hq" if action == "q" else b"\x03")
+        output = process.communicate(timeout=5)[0]
+        history = events.read_text()
+        if action == "conflict":
+            assert not history and "already running" in output
+            return
+        if action == "relay":
+            assert process.returncode != 0 and "relay lost" in output
+            assert history.index("xr interrupted") < history.index("camera stopped")
+            return
+        assert "relay stopped" in history, (history, output)
+        if action == "xr":
+            assert process.returncode == 5 and "camera stopped" in history
+            return
+        if action == "startup":
+            assert "xr" not in history
+            assert "wrist unavailable" in output and "camera.log" in output
+            return
+        assert history.index("xr stopped") < history.index("relay stopped")
+        if action != "crash":
+            assert history.index("xr stopped") < history.index("camera stopped")
+        if action == "q":
+            assert process.returncode == 0, output
+            assert all(f"xr {bytes([key])!r}" in history for key in b" r?hq")
+        else:
+            assert process.returncode != 0
+            assert "xr interrupted" in history
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        os.close(master)
+        os.close(slave)

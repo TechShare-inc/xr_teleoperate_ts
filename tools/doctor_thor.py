@@ -120,6 +120,25 @@ def system_check():
     return "network tools and GStreamer plugins"
 
 
+def camera_online():
+    try:
+        with socket.create_connection(("127.0.0.1", 60000), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def relay_host():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(0.5)
+        try:
+            sock.connect(("127.0.0.1", network.RELAY_PORT))
+            sock.send(network.LOOKUP)
+            return sock.recv(64)
+        except OSError:
+            return None
+
+
 def runtime_status(wrists):
     def status(label, ready):
         print(f"[{'OK' if ready else 'WAIT'}] {label}")
@@ -142,20 +161,14 @@ def runtime_status(wrists):
             f"{name} {address} {addresses.get(address, '')}".rstrip(),
             address in addresses,
         )
-    try:
-        with socket.create_connection(("127.0.0.1", 60000), timeout=0.5):
-            status("Camera configuration port", True)
-    except OSError:
+    if camera_online():
+        status("Camera configuration port", True)
+    else:
         status("Camera service — start ./ts_teleop camera", False)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(0.5)
-        try:
-            sock.connect(("127.0.0.1", network.RELAY_PORT))
-            sock.send(network.LOOKUP)
-            host = sock.recv(64)
-        except OSError:
-            status("Relay — start sudo ./ts_teleop relay", False)
-            return
+    host = relay_host()
+    if host is None:
+        status("Relay — start sudo ./ts_teleop relay", False)
+        return
     status("Relay", True)
     if host == b"waiting":
         status("Wave host — start ./ts_teleop wave on the Host PC", False)

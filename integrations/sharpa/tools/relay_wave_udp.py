@@ -29,10 +29,20 @@ def main():
         action="store_true",
         help="Also configure forwarding in pinned mode",
     )
+    parser.add_argument(
+        "--watch-stdin",
+        action="store_true",
+        help="Exit when the supervisor closes stdin",
+    )
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, stop_relay)
     try:
-        relay(str(args.host) if args.host else None, str(args.gateway), args.configure)
+        relay(
+            str(args.host) if args.host else None,
+            str(args.gateway),
+            args.configure,
+            sys.stdin if args.watch_stdin else None,
+        )
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -83,7 +93,7 @@ class Registration:
             print(f"Registered Wave host {host}", flush=True)
 
 
-def relay(host, gateway, configure):
+def relay(host, gateway, configure, supervisor=None):
     with ExitStack() as sockets:
         inputs = {}
         outputs = {}
@@ -114,7 +124,11 @@ def relay(host, gateway, configure):
             readers = [*inputs, listener, lookup]
             if registration.link:
                 readers.append(registration.link)
+            if supervisor is not None:
+                readers.append(supervisor)
             ready = select.select(readers, [], [])[0]
+            if supervisor in ready:
+                return  # The supervisor only closes this pipe. Unwind forwarding rules.
             if registration.link in ready:
                 print(f"Wave host {registration.host} disconnected", flush=True)
                 registration.close()

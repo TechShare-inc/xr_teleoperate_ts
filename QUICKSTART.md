@@ -45,16 +45,16 @@ Expect both hands to report valid. Keep the directory in place. Recalibrate when
 
 ## Start the demo
 
-Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connects to the same router at `192.168.125.163`. Keep both clocks synchronized for recording. Run each command in its own terminal. On Thor, start in `xr_teleoperate_ts/`. The launcher selects both Python environments automatically. On the Host PC, start in `ts-wave-host/` or the checkout root.
+Join the trusted robot Wi-Fi on the Host PC. Thor's USB Ethernet adapter connects to the same router at `192.168.125.163`. Keep both clocks synchronized for recording. Use one terminal per machine. Start in the checkout root on Thor and in `ts-wave-host/` or the checkout root on the Host PC.
 
-**Launching XR moves the H2 arms to standby immediately, before you press r.** Clear the workspace and have the robot stop control within reach before starting XR.
+**Launching the Thor session moves the H2 arms to standby during XR initialization, before you press Space.** Clear the workspace and have the robot stop control within reach before starting.
 
-| Where | Command | Wait for |
-|---|---|---|
-| Thor | `sudo ./ts_teleop relay` | Listening for a Host PC |
-| Host PC | `./ts_teleop wave` | Wave ready in standby |
-| Thor | `./ts_teleop camera` | Head and both wrists ready |
-| Thor | `./ts_teleop xr --record --task-name demo` | XR start prompt |
+| Step | Where | Command | Wait for |
+|---|---|---|---|
+| 1 | Thor | `./ts_teleop thor --record --task-name demo` | Relay listening |
+| 2 | Host PC | `./ts_teleop wave` | Wave ready in standby |
+
+Run Thor as your usual user. Enter the sudo password if prompted for the relay. Start Wave manually when Thor prints the relay prompt. XR waits up to 90 seconds for the Wave service. The cameras and relay run in the background. Use the Thor terminal for XR controls once its standby prompt appears. Omit `--record` for tracking alone.
 
 Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs.
 
@@ -67,14 +67,16 @@ Update both machines and restart the Host PC Wave service before using the new c
 | **Space** | Start tracking. Press again to save any active episode and hold the arm pose and hand targets. Press again to resume following the controllers and gloves. |
 | **R** | While tracking with `--record`, start an episode or stop and save it. Tracking continues. |
 | **H** | Save any active episode, disable the hands and return the arms home. XR stays open. Press **Space** to start again. |
-| **Q** | Save any active episode, return to standby and close XR. The Host PC service, cameras and relay stay running. |
+| **Q** | Save any active episode, return to standby and close XR. In a managed session Thor then stops the cameras and relay, disconnecting the Host PC service. |
 | **?** | Show controls, tracking state and recording status. |
 
 On startup and resume, XR waits for a new headset motion event and blends the held pose toward live targets. The default is one second. Append `--blend-seconds 2` to the Thor XR command for a slower transition. Joint velocity limits can extend it. Wait for **Tracking active** before pressing **R**. **H** and **Q** remain available during synchronization. During homing, **Q** exits after the return completes.
 
 Pause keeps the motors enabled. Match your pose to the robot before resuming. **H** and **Q** can move the arms and release a grasp. The arms return home only after both hands confirm standby. A lost session or unconfirmed stop skips the return.
 
-Wait for the saved frame count and file path before starting another episode. Episodes are under `teleop/utils/data/demo/` on Thor. Restart just XR for another session. To shut down, quit XR, then press Ctrl-C in Wave, camera and finally relay. IPC clients retain their existing start, recording toggle and stop commands.
+Wait for the saved frame count and file path before starting another episode. Episodes are under `teleop/utils/data/demo/` on Thor. Use **H** between runs to keep the session open. Use **Q** for normal shutdown. Ctrl+C interrupts XR and can skip homing. To restart after **Q**, repeat both launch commands. Camera and relay logs are in the session directory printed under `.local/teleop/runs/thor-*/`.
+
+For separate services, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record --task-name demo` in individual Thor terminals. Start Wave on the Host PC once the relay listens. In this mode **Q** closes only XR. Stop Wave, camera and relay with Ctrl+C when finished. IPC clients retain their existing start, recording toggle and stop commands.
 
 ### Optional open-hand motion
 
@@ -82,7 +84,7 @@ Append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22
 
 ## Replay an episode on Thor
 
-Exit XR first. For both hands, keep the Thor relay and Host PC `./ts_teleop wave` running in standby. Use an interactive terminal in the Thor checkout. Choose an existing episode and the H2 DDS interface for your setup.
+Exit XR first. For both hands, start `sudo ./ts_teleop relay` in a separate Thor terminal and `./ts_teleop wave` on the Host PC if they are no longer running. Wait for Wave standby. Use an interactive terminal in the Thor checkout. Choose an existing episode and the H2 DDS interface for your setup.
 
 ```bash
 episode="teleop/utils/data/h2_sharpa_demo/episode_0002"
@@ -104,10 +106,10 @@ Add `--arm-only` to move only the arms without a Wave host. For offline inspecti
 
 ## Check recording without motion
 
-With only the camera service running, use `./ts_teleop check-recording` on Thor. It writes five seconds of three-camera JPEGs at 30 Hz to a temporary folder on the episode filesystem, checks the saved images, and removes the test files. It does not connect to the robot or Wave.
+With only `./ts_teleop camera` running, use `./ts_teleop check-recording` on Thor. It writes five seconds of three-camera JPEGs at 30 Hz to a temporary folder on the episode filesystem, checks the saved images, and removes the test files. It does not connect to the robot or Wave.
 
 ## If startup fails
 
-Run `./ts_teleop doctor` on the Host PC with the relay running. It checks tools, configuration, USB permissions and the relay TCP port without moving hardware or changing routes. It cannot verify the license or hand readiness. After a Wi-Fi address change, restart Wave and XR. Leave the automatic relay running.
+Run `./ts_teleop doctor` on the Host PC with the relay running. It checks tools, configuration, USB permissions and the relay TCP port without moving hardware or changing routes. It cannot verify the license or hand readiness. After a Wi-Fi address change, restart the managed session and Wave. A standalone relay can stay running.
 
-For a Wave readiness error, stop XR and Wave, leave the Thor relay running and run `./ts_teleop wave-status` on the Host PC. It uses the usual relay and temporary routes, reads both hands without motor commands, and reports SDK faults and joint limits in radians. The last column shows signed deviations in degrees. A nonzero exit means the snapshot failed or a hand was enabled, unready, reporting faults or outside its limits. Resolve the reported condition before retrying. Neutral positioning does not clear faults or recalibrate the device.
+For a Wave readiness error, stop XR and Wave, start `sudo ./ts_teleop relay` separately if needed and run `./ts_teleop wave-status` on the Host PC. It uses the usual relay and temporary routes, reads both hands without motor commands, and reports SDK faults and joint limits in radians. The last column shows signed deviations in degrees. A nonzero exit means the snapshot failed or a hand was enabled, unready, reporting faults or outside its limits. Resolve the reported condition before retrying. Neutral positioning does not clear faults or recalibrate the device.
