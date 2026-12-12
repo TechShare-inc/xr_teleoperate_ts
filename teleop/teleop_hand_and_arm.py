@@ -630,8 +630,8 @@ if __name__ == '__main__':
     finally:
         for reader in wave_telemetry.values():
             reader.close()
-        # Automatic homing requires a confirmed stop of a configured Wave.
-        wave_shutdown_confirmed = wave is None and not wave_telemetry
+        # A remote Wave can be active even if the first subscriber failed to open.
+        wave_shutdown_confirmed = args.ee != "sharpa_wave"
         if wave is not None:
             try:
                 wave.close()
