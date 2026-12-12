@@ -38,13 +38,39 @@ def config_group() -> None:
 
 @config_group.command(name="validate")
 @click.argument("path", type=click.Path(exists=True, dir_okay=False))
-def validate_config(path: str) -> None:
-    """Validate PATH without importing native libraries."""
-    config = _load(path)
-    click.echo(
-        f"Valid: {config.sharpa.side}, glove={config.sharpa.glove_id}, "
-        f"25 IDs, mode={config.interface.mode}"
-    )
+@click.argument("peer", required=False, type=click.Path(exists=True, dir_okay=False))
+def validate_config(path: str, peer: str | None) -> None:
+    """Validate one YAML or check a two-hand teleop pair and its local files."""
+    configs = [_load(path)]
+    if peer is not None:
+        try:
+            from dexim.sharpa.teleop.runtime import _prepare_configs
+
+            configs = _prepare_configs([configs[0], _load(peer)])
+        except (ImportError, OSError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+
+        missing = []
+        for config in configs:
+            retargeting = config.sharpa.retargeting
+            for name, value, check_path in (
+                ("sdk_root", config.interface.sdk_root, Path.is_dir),
+                ("assets_dir", retargeting.assets_dir, Path.is_dir),
+                ("profile", config.interface.profile, Path.is_file),
+                ("neutral_alignment", retargeting.neutral_alignment, Path.is_file),
+            ):
+                if not value or not check_path(Path(value)):
+                    missing.append(f"{config.sharpa.side} {name}: {value or 'unset'}")
+        if missing:
+            raise click.ClickException(
+                "Missing Wave resources:\n" + "\n".join(missing)
+            )
+
+    for config in configs:
+        click.echo(
+            f"Valid: {config.sharpa.side}, glove={config.sharpa.glove_id}, "
+            f"25 IDs, mode={config.interface.mode}"
+        )
 
 
 @config_group.command(name="show")
@@ -159,10 +185,21 @@ def run(
 
 @sharpa_group.command(name="calibrate-neutral")
 @click.option("--config", "config_path", required=True, type=click.Path(exists=True))
-@click.option("--output", required=True, type=click.Path(path_type=Path))
+@click.option(
+    "--output",
+    type=click.Path(path_type=Path),
+    help="Defaults to sharpa.retargeting.neutral_alignment in the YAML.",
+)
 def calibrate_neutral(config_path, output):
     """Save flat-hand neutral alignment without commanding the Wave hand."""
     config = _load(config_path)
+    if output is None:
+        neutral = config.sharpa.retargeting.neutral_alignment
+        if not neutral:
+            raise click.UsageError(
+                "Pass --output or set sharpa.retargeting.neutral_alignment"
+            )
+        output = Path(neutral)
     click.pause("Hold your hand flat and relaxed, fingers straight; press any key.")
     from dexim.sharpa.teleop.calibration import capture_alignment
 
