@@ -140,16 +140,17 @@ def test_measurements_dont_require_live_targets():
 
 
 @pytest.mark.parametrize(
-    "arm_only,motion,failed_stop",
+    "arm_only,motion,failed_stop,exit_key",
     [
-        (False, False, False),
-        (True, False, False),
-        (False, True, False),
-        (False, False, True),
+        (False, False, False, b"q"),
+        (True, False, False, b"q"),
+        (False, True, False, b"q"),
+        (False, False, True, b"q"),
+        (False, False, False, b"b"),
     ],
 )
 def test_interrupt_and_restart(
-    monkeypatch, episode, arm_only, motion, failed_stop, capsys
+    monkeypatch, episode, arm_only, motion, failed_stop, exit_key, capsys
 ):
     import signal
 
@@ -213,7 +214,7 @@ def test_interrupt_and_restart(
                                     master,
                                     b" "
                                     if arm.ctrl_dual_arm_go_home.call_count == 1
-                                    else b"q",
+                                    else exit_key,
                                 )
                             return prior(arm)
 
@@ -255,7 +256,8 @@ def test_interrupt_and_restart(
         waves[0].replay_target.assert_called_once()
         waves[0].close.assert_called_once()
     if not failed_stop:
-        replay.replay(args, actions, [100, 100.2])
+        browse = replay.replay(args, actions, [100, 100.2])
+        assert browse == (exit_key == b"b")
         assert "requested 0.200 rad, measured 0.000 rad" in capsys.readouterr().out
         assert arms[1].ctrl_dual_arm.call_count > 2
         arms[1].close.assert_called_once()
@@ -263,6 +265,7 @@ def test_interrupt_and_restart(
     if not failed_stop:
         assert arms[1].ctrl_dual_arm_go_home.call_count == 2
         if waves:
+            waves[1].close.assert_called_once()
             assert waves[1].replay_start.call_count == waves[1].standby.call_count == 2
     switcher.Exit_Debug_Mode.assert_not_called()
 

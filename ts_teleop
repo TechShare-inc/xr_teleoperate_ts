@@ -34,8 +34,8 @@ Usage: ./ts_teleop COMMAND
   xr [--host IP] [--record] [XR OPTIONS]
                          Move H2 arms to standby on launch. Press Space to track.
   check-recording        Test three-camera recording on Thor without robot control.
-  replay EPISODE [OPTIONS]
-                         Thor replay. Space starts/pauses, H homes, Q exits.
+  replay [EPISODE] [OPTIONS]
+                         Browse recordings or replay a path. Space plays, B browses, Q exits.
 
 Local settings live in .local/teleop/host.env or .local/teleop/thor.env.
 EOF

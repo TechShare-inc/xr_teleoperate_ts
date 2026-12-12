@@ -84,17 +84,22 @@ Append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22
 
 ## Replay an episode on Thor
 
-Exit XR first. For both hands, start `sudo ./ts_teleop relay` in a separate Thor terminal and `./ts_teleop wave` on the Host PC if they are no longer running. Wait for Wave standby. Use an interactive terminal in the Thor checkout. Choose an existing episode and the H2 DDS interface for your setup.
+On Thor, open the recording browser in an interactive terminal.
 
 ```bash
-episode="teleop/utils/data/h2_sharpa_demo/episode_0002"
-./ts_teleop replay "$episode" --speed 0.5 --network-interface eth10
+./ts_teleop replay --speed 0.5 --network-interface eth10
 ```
+
+Use the H2 DDS interface for your setup. Running `./ts_teleop replay` with no options uses the default interface and 1× speed. The browser lists tasks under `teleop/utils/data/` and their episodes, newest first. Use **↑/↓** to select, **Enter** to open a folder or load an episode, **←** or **Backspace** to go back, **R** to refresh and **Q** to quit. Loading an episode puts replay in standby. Browsing and initial standby require no robot connection.
+
+Exit XR before physical replay. For both hands, start `sudo ./ts_teleop relay` in a separate Thor terminal and `./ts_teleop wave` on the Host PC if they are no longer running. Wait for Wave standby.
 
 **Space starts physical motion.** Replay approaches the first frame from measured positions on every run.
 
 | Key or event | Replay behavior |
 |---|---|
+| + / − | Adjust speed in the browser or standby in 0.1× steps, up to 1× for physical replay. |
+| B | In standby, close the current replay session and return to the same folder. |
 | Space | Start from standby, pause, or resume. During pause, arms and hands keep their last targets and Wave motors stay enabled. |
 | H or last frame | Request Wave standby, then return the arms home and wait for Space to replay the same episode. |
 | Q | Finish the same return and exit. In standby, exit immediately. During return, wait for it to finish. |
@@ -102,7 +107,12 @@ episode="teleop/utils/data/h2_sharpa_demo/episode_0002"
 
 If Wave standby is unconfirmed, replay skips homing and reports an error. Ctrl+C interrupts playback or homing and requests cleanup. Wait for shutdown to finish. Use **Q** for a normal exit.
 
-Add `--arm-only` to move only the arms without a Wave host. For offline inspection without robot control, run `./ts_teleop replay "$episode" --visualize`.
+Add `--arm-only` to move only the arms without a Wave host. Use `--data-dir PATH` for another recordings folder. To browse for offline inspection in Rerun or skip the browser with an explicit path, use these commands.
+
+```bash
+./ts_teleop replay --visualize
+./ts_teleop replay teleop/utils/data/h2_sharpa_demo/episode_0002 --speed 0.5 --network-interface eth10
+```
 
 ## Check recording without motion
 

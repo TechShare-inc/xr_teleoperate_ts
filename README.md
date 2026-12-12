@@ -565,7 +565,9 @@ For independent evaluation, `./ts_teleop wave --standalone 30` **starts motion a
 
 #### Replay on Thor
 
-Use a recorded episode directory or its `data.json` file. Relative paths start at the repository root.
+Run `./ts_teleop replay` to [browse recordings](QUICKSTART.md#replay-an-episode-on-thor) under `teleop/utils/data/`. Use `--data-dir PATH` to change the root. Select a task and episode with the arrow keys and **Enter**. In standby, **B** closes the session and reopens that folder. Adjust playback speed with **+** and **−** in the browser or standby. The progress bar shows recorded time and frame count.
+
+Pass an episode directory or its `data.json` file to skip the browser. Relative paths start at the repository root.
 
 ```bash
 episode="teleop/utils/data/pick cube/episode_0000"

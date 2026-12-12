@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from teleop.utils.replay_browser import DEFAULT_ROOT, LOAD_ERRORS, Browser
 from teleop.utils.replay_controls import keyboard
 from teleop.utils.wave_recording import AXES, H2_ARM_AXES
 
@@ -197,16 +198,18 @@ def play(arm, dynamics, remote, actions, stamps, speed, controls):
             requested = max(requested, np.max(np.abs(q[:14] - start_q)))
             feedback = arm.get_current_dual_arm_q()
             measured = max(measured, np.max(np.abs(feedback - start_q)))
+            controls.progress()
         else:
             time.sleep(0.05)
             arm.check_replay()
             if remote is not None:
                 remote.tick()
-            print("Episode complete.", flush=True)
+            controls.progress(complete=True)
+            print("\nEpisode complete.", flush=True)
         return True
     finally:
         print(
-            f"H2 peak joint displacement from start: requested {requested:.3f} rad, "
+            f"\nH2 peak joint displacement from start: requested {requested:.3f} rad, "
             f"measured {measured:.3f} rad.",
             flush=True,
         )
@@ -269,11 +272,6 @@ def return_home(arm, dynamics, remote, controls):
 
 
 def replay(args, actions, stamps):
-    from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-
-    from teleop.robot_control.robot_arm import H2_ArmController
-
-    dynamics = arm_dynamics(actions)
     mode = "arms only" if args.arm_only else "arms and both Waves"
     print(
         f"H2 replay ({mode}), {len(actions)} frames at {args.speed:g}x. "
@@ -281,8 +279,17 @@ def replay(args, actions, stamps):
         flush=True,
     )
     with keyboard() as controls, ExitStack() as connections:
+        controls.speed = args.speed
+        controls.stamps = stamps
         if not controls.wait_for_start():
-            return
+            args.speed = controls.speed
+            return controls.browse
+
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+
+        from teleop.robot_control.robot_arm import H2_ArmController
+
+        dynamics = arm_dynamics(actions)
         remote = None
         if not args.arm_only:
             from teleop.robot_control.remote_wave import RemoteWaveController
@@ -319,12 +326,14 @@ def replay(args, actions, stamps):
                 initial = arm.get_current_dual_arm_q()
                 arm.ctrl_dual_arm(initial, dynamics(initial))
                 if not play(
-                    arm, dynamics, remote, actions, stamps, args.speed, controls
+                    arm, dynamics, remote, actions, stamps, controls.speed, controls
                 ):
                     break
                 return_home(arm, dynamics, remote, controls)
                 if controls.quit or not controls.wait_for_start(arm):
                     break
+        args.speed = controls.speed
+        return controls.browse
 
 
 def close_wave(remote):
@@ -338,7 +347,18 @@ def close_wave(remote):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("episode", type=Path, help="Episode directory or data.json")
+    parser.add_argument(
+        "episode",
+        nargs="?",
+        type=Path,
+        help="Episode directory or data.json (omit to browse)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DEFAULT_ROOT,
+        help="Recording browser root (default: teleop/utils/data)",
+    )
     parser.add_argument(
         "--visualize",
         action="store_true",
@@ -363,13 +383,39 @@ def main(argv=None):
     ):
         parser.error("Use a positive speed, at most 1 on hardware")
     try:
-        directory, episode, stamps = load_episode(args.episode)
-        if args.visualize:
-            if episode.get("incomplete_reason"):
-                print(f"Incomplete episode: {episode['incomplete_reason']}")
-            visualize(directory, episode, stamps, args.speed)
-        else:
-            replay(args, targets(episode, args.arm_only), stamps)
+        browser = Browser(args.data_dir, load_episode)
+        path = args.episode
+        while True:
+            browsing = path is None
+            if browsing:
+                path = browser.choose(args)
+                if path is None:
+                    return
+            try:
+                directory, episode, stamps = load_episode(path)
+                if not args.visualize:
+                    actions = targets(episode, args.arm_only)
+            except LOAD_ERRORS as exc:
+                if not browsing:
+                    raise
+                browser.message = f"Cannot load {path.name}: {exc}"
+                path = None
+                continue
+            print(f"Loaded {directory.parent.name}/{directory.name}", flush=True)
+            if args.visualize:
+                if episode.get("incomplete_reason"):
+                    print(f"Incomplete episode: {episode['incomplete_reason']}")
+                visualize(directory, episode, stamps, args.speed)
+                return
+            del episode
+            if not replay(args, actions, stamps):
+                return
+            if not browsing:
+                browser = Browser(directory.resolve().parent.parent, load_episode)
+                browser.folder = directory.resolve().parent
+                browser.selected[browser.folder] = directory.resolve()
+                browser.selected[browser.root] = browser.folder
+            path = None
     except KeyboardInterrupt:
         parser.exit(130, "Replay interrupted.\n")
     except (
@@ -380,6 +426,8 @@ def main(argv=None):
         TypeError,
         KeyError,
         EOFError,
+        AttributeError,
+        OverflowError,
     ) as exc:
         parser.exit(1, f"Replay failed: {exc}\n")
 
