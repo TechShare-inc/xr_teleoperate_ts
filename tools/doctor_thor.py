@@ -35,7 +35,13 @@ from gi.repository import Gst
 from teleimager.image_server import CONFIG_PATH
 with open(CONFIG_PATH) as stream:
     config = yaml.safe_load(stream)
-print(json.dumps([config[side + "_wrist_camera"]["video_id"] for side in ("left", "right")]))
+wrists = []
+for side in ("left", "right"):
+    camera = config[side + "_wrist_camera"]
+    if camera["type"] == "gstreamer" and camera.get("source") == "v4l2":
+        if camera.get("enable_zmq") or camera.get("enable_webrtc"):
+            wrists.append([side, int(camera["video_id"]), *camera["image_shape"]])
+print(json.dumps(wrists))
 """
 
 
@@ -181,12 +187,36 @@ def initialize_cameras(wrists):
     return "initialized this boot"
 
 
-def runtime_status(wrists):
+def wrist_format(number, height, width):
+    """Match the capture buffer to the UYVY stream requested by TeleImager."""
+    device = f"/dev/video{number}"
+    expected = f"{width}/{height}"
+
+    def matches():
+        output = run("v4l2-ctl", "-d", device, "--get-fmt-video")
+        fields = {}
+        for line in output.splitlines():
+            key, _, value = line.partition(":")
+            fields[key.strip()] = value.strip()
+        if "Width/Height" not in fields or "Pixel Format" not in fields:
+            raise ValueError(f"Cannot read capture format on {device}")
+        return (fields["Width/Height"] == expected
+                and fields["Pixel Format"].startswith("'UYVY'"))
+
+    if not matches():
+        if camera_online():
+            raise ValueError("Stop the camera service before correcting the wrist format.")
+        run("v4l2-ctl", "-d", device,
+            f"--set-fmt-video=width={width},height={height},pixelformat=UYVY")
+        if not matches():
+            raise ValueError(f"{device} did not accept {width}x{height} UYVY")
+    return f"{width}x{height} UYVY"
+
+
+def runtime_status():
     def status(label, ready):
         print(f"[{'OK' if ready else 'WAIT'}] {label}")
 
-    for number in wrists or []:
-        status(f"Wrist camera /dev/video{number}", wrist_ready(number))
     addresses = {
         info["local"]: device["ifname"]
         for device in json.loads(run("ip", "-j", "-4", "addr"))
@@ -235,12 +265,19 @@ def main(provision=False):
     thor = check("Thor", platform_check)
     check("System", system_check)
     check("XR, H2 model, Unitree DDS and replay", xr_check)
-    wrists = check("Camera environment and wrist IDs", camera_check)
+    wrists = check("Camera environment and wrist profiles", camera_check)
     check("XR certificates", certificates, provision)
-    if not provision and thor and wrists:
-        check("Camera initialization", initialize_cameras, wrists)
+    if not provision and thor and wrists is not None:
+        ids = [number for _, number, _, _ in wrists]
+        initialized = check("Camera initialization", initialize_cameras, ids)
+        for side, number, height, width in wrists:
+            label = f"{side.capitalize()} wrist /dev/video{number}"
+            if not wrist_ready(number):
+                print(f"[WAIT] {label}")
+            elif initialized:
+                check(label, wrist_format, number, height, width)
     if not provision and shutil.which("ip"):
-        check("Runtime checks complete", runtime_status, wrists)
+        check("Runtime checks complete", runtime_status)
     if failed:
         print("Resolve the failed checks above, then rerun ./ts_teleop doctor thor.")
     return int(failed)

@@ -45,7 +45,7 @@ Expect both hands to report valid. Keep the directory in place. Recalibrate when
 
 ## Start the demo
 
-**After every Thor reboot**, run `./ts_teleop doctor thor` as the usual operator. It runs `bash ~/techshare_ws/camera_init.sh` once per boot and checks both wrist devices. The script is provided on Thor. A failed initialization can be retried with the same command. Wait for both wrist checks to show `OK`. The camera service and relay can still show `WAIT` before launch.
+**After every Thor reboot**, run `./ts_teleop doctor thor` as the usual operator. It runs `bash ~/techshare_ws/camera_init.sh` once per boot and checks the wrist capture formats on every run. For the H2-Plus profile, doctor corrects a 1280×720 default to 1920×1536 UYVY and verifies the result. Stop the camera service first if a format needs correction. The script is provided on Thor. A failed initialization can be retried with the same command. Wait for both wrist checks to show `OK`. The camera service and relay can still show `WAIT` before launch.
 
 **Confirm the robot’s whole-body controller (WBC) is active before launching.** Physical H2 XR and replay default to `--motion` and use `rt/arm_sdk`. If the robot is still in debug mode, restore the normal controller using your site procedure first. XR and replay never select or release a robot mode.
 

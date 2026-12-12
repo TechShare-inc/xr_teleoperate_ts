@@ -34,7 +34,7 @@ def test_certificates_are_local_and_preserved(tmp_path, monkeypatch):
 def test_wait_does_not_fail_installation(monkeypatch, capsys):
     for name in ("platform_check", "system_check", "xr_check", "certificates"):
         monkeypatch.setattr(doctor, name, lambda *args: "ready")
-    monkeypatch.setattr(doctor, "camera_check", lambda: [900, 901])
+    monkeypatch.setattr(doctor, "camera_check", lambda: [["left", 900, 1536, 1920], ["right", 901, 1536, 1920]])
     initialized = []
     monkeypatch.setattr(doctor, "initialize_cameras", lambda ids: initialized.append(ids))
     monkeypatch.setattr(doctor, "run", lambda *args: "[]")
@@ -44,7 +44,7 @@ def test_wait_does_not_fail_installation(monkeypatch, capsys):
     assert "WAIT" not in capsys.readouterr().out
     assert initialized == []
     assert doctor.main() == 0
-    assert "[WAIT] Wrist camera /dev/video900" in capsys.readouterr().out
+    assert "[WAIT] Left wrist /dev/video900" in capsys.readouterr().out
     assert initialized == [[900, 901]]
     monkeypatch.setattr(doctor, "xr_check", offline)
     assert doctor.main() == 1
@@ -121,3 +121,36 @@ def test_camera_init_waits_for_devices(site_camera, monkeypatch):
     monkeypatch.setattr(doctor, "wrist_ready", lambda number: next(checks))
     monkeypatch.setattr(doctor.time, "sleep", lambda _: None)
     assert doctor.initialize_cameras([2, 3]) == "initialized this boot"
+
+
+def capture_format(size="1920/1536", pixel="UYVY"):
+    return f"Format Video Capture:\n\tWidth/Height      : {size}\n\tPixel Format      : '{pixel}' (YUV)"
+
+
+@pytest.mark.parametrize("initial", [capture_format("1280/720"), capture_format(pixel="YUYV")])
+def test_doctor_corrects_and_verifies_wrist_format(monkeypatch, initial):
+    from unittest.mock import Mock, call
+
+    run = Mock(side_effect=[initial, "", capture_format(), capture_format()])
+    monkeypatch.setattr(doctor, "run", run)
+    monkeypatch.setattr(doctor, "camera_online", lambda: False)
+    for _ in range(2):
+        assert doctor.wrist_format(2, 1536, 1920) == "1920x1536 UYVY"
+    read = call("v4l2-ctl", "-d", "/dev/video2", "--get-fmt-video")
+    write = call("v4l2-ctl", "-d", "/dev/video2",
+                 "--set-fmt-video=width=1920,height=1536,pixelformat=UYVY")
+    assert run.call_args_list == [read, write, read, read]
+
+
+def test_doctor_rejects_busy_or_unverified_correction(monkeypatch):
+    from unittest.mock import Mock
+
+    run = Mock(return_value=capture_format("1280/720"))
+    monkeypatch.setattr(doctor, "run", run)
+    monkeypatch.setattr(doctor, "camera_online", lambda: True)
+    with pytest.raises(ValueError, match="Stop the camera service"):
+        doctor.wrist_format(3, 1536, 1920)
+    run.assert_called_once_with("v4l2-ctl", "-d", "/dev/video3", "--get-fmt-video")
+    monkeypatch.setattr(doctor, "camera_online", lambda: False)
+    with pytest.raises(ValueError, match="did not accept"):
+        doctor.wrist_format(3, 1536, 1920)

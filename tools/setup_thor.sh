@@ -17,7 +17,7 @@ fi
 missing=()
 for package in curl ca-certificates openssl bzip2 git iproute2 iptables build-essential cmake \
     python3-venv python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gstreamer1.0-tools \
-    gstreamer1.0-plugins-base gstreamer1.0-plugins-good libgl1; do
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good v4l-utils libgl1; do
     if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)" != installed ]]; then
         missing+=("$package")
     fi
