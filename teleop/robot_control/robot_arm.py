@@ -1485,6 +1485,9 @@ class H2_ArmController:
             self.msg.motor_cmd[id].q = self.all_motor_q[id]
         logger_mp.info("Lock OK!")
 
+        # Hold the measured pose until the first XR or replay command arrives.
+        self.q_target = self.get_current_dual_arm_q()
+
         # initialize publish thread
         self.publish_thread = threading.Thread(target=self._ctrl_motor_state)
         self.ctrl_lock = threading.Lock()
