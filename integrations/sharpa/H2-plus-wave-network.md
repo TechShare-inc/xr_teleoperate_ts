@@ -4,18 +4,30 @@ On December 10, 2026, we tested the Host PC over Wi-Fi with the H2-Plus between 
 
 | Device | Address | Interface or UDP ports |
 | --- | --- | --- |
-| Host PC | `192.168.125.103` | `wlp2s0` |
+| Host PC | DHCP address, printed by `wave.sh network` | Wi-Fi |
 | H2-Plus, Host PC side | `192.168.125.163` | `enx9c69d3b47f86` |
 | H2-Plus, right Wave side | `192.168.123.163` | `eth10` |
 | H2-Plus, left Wave side | `192.168.124.163` | `eth11` |
 | Right Wave | `192.168.123.20` | Discovery `54321`, joint feedback `50010` |
 | Left Wave | `192.168.124.10` | Discovery `54321`, joint feedback `50000` |
 
-Both Waves answered the H2-Plus directly. Their discovery packets arrived on the hand-facing interfaces as broadcasts from source port `10000` to UDP `54321`. IPv4 forwarding was initially disabled globally. After adding per-interface forwarding, source NAT, and two Host PC routes, both hands answered the Host PC. The discovery relay let Wave SDK 5.1.0 identify both hands. The SDK opened a disarmed connection to the left Wave, but its joint feedback stayed stale with the discovery-only relay. The saved script also forwards the advertised joint feedback ports. Live joint feedback with that extension still needs verification.
+The relay forwards UDP discovery and joint feedback. TCP control on port `59999` also needs IP forwarding on the H2-Plus, source NAT for the current Host PC IP, and two Host PC routes. A DHCP address change requires restarting the relay with the new address.
 
 ## Apply the temporary setup
 
-Run this once on the **H2-Plus**. Save the three original forwarding values before changing them. The source NAT rules apply only to traffic from the Host PC to the corresponding Wave. Update the Host PC address in the rules and relay command if it changes.
+Run `./integrations/sharpa/tools/wave.sh network` on the **Host PC**. The launcher finds the Wi-Fi interface and source IP from the route to the H2-Plus, adds any missing routes to the active NetworkManager connection, and prints the relay command with the current IP. Pass the H2-Plus IP as an argument if it differs from `192.168.125.163`.
+
+On the **H2-Plus**, stop any previous relay and run the printed command. It uses the H2-Plus routes to identify the three interfaces and the source NAT addresses. Leave it running while using the Waves.
+
+```bash
+sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP --configure
+```
+
+Set `WAVE_H2_IP=192.168.125.163` in the Host PC's `.local/teleop/host.env` to check both routes and TCP control ports before live startup. After a Wi-Fi reconnect, rerun `wave.sh network` and restart the H2-Plus relay if its destination address changed. [Two-hand launch and recording](../../README.md#two-wave-hands-on-the-host-pc)
+
+## Manual setup
+
+Use these commands if setting up forwarding separately from the relay. Replace `192.168.125.103` in these examples with the current Host PC IP. Save the original forwarding values before changing them.
 
 ```bash
 sysctl net.ipv4.conf.enx9c69d3b47f86.forwarding \
@@ -54,11 +66,11 @@ Use the Host PC's Wave environment and qualified site YAML to confirm discovery 
 dexim-sharpa devices --mode hardware --config /path/to/live-left.yaml
 ```
 
-The discovery command can return as soon as it sees a hand. For the qualified left control session, verify that the left Wave is present and that the Host PC receives fresh left feedback on UDP `50000`. The relay prints the first packet it forwards for each hand and port. See the [standalone Host PC setup](../../README.md#ubuntu-wave-host-with-thor-xr-recording) for the control and recording commands. The current live controller uses the qualified left-hand configuration.
+The discovery command can return as soon as it sees a hand. The relay prints the first packet it forwards for each hand and port, including joint feedback on UDP `50000` and `50010`.
 
 ## Revert the setup
 
-Stop Wave control on the **Host PC** with Ctrl-C. Then stop the relay on the **H2-Plus** with Ctrl-C. Remove the two source NAT rules on the H2-Plus.
+Stop Wave control on the **Host PC** with Ctrl-C. Then stop the relay on the **H2-Plus** with Ctrl-C. A relay launched with `--configure` removes its own SNAT rules and restores the forwarding values it changed. For manual setup, remove the two source NAT rules on the H2-Plus using the same Host PC IP you applied.
 
 ```bash
 sudo iptables -t nat -D POSTROUTING -o eth10 \

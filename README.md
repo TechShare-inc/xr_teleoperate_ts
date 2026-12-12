@@ -471,7 +471,39 @@ For a G1-29 equipped with internally wired Dex1 grippers, use `--arm G1_29 --ee 
 
 ### Sharpa Wave with Manus
 
-The Dexim Sharpa source is bundled in this repository and runs in a dedicated Python 3.10 Conda environment. Prepare a site YAML for the qualified left Metagloves Pro and Wave pair. [Wave setup and site configuration](integrations/sharpa/README.md)
+#### H2-Plus dual-hand quick start
+
+For the evaluated H2-Plus and two Wave hands, use an Ubuntu x86-64 Host PC with Git, uv or Python 3.10 with venv support, and Git access to TechShare's Dexim Core and CLI Common. Connect the MANUS dongle and license key and complete the [MANUS Linux USB and licensing setup](integrations/sharpa/README.md#official-manus-sdk-on-linux).
+
+Keep the extracted SDKs in a permanent directory such as `~/wave-assets`. The installer uses the SDKs in place. Use Wave 5.1.0 for CPython 3.10, the V4 retargeting package, and MANUS 3.2 for Linux.
+
+```text
+~/wave-assets/
+  sharpa-wave-sdk/{VERSION,lib/,python/}
+  sharpa-manus-sdk/retargeting_alg_release_V4.0/
+  manus-sdk/Python/setup.py
+  left-neutral.json    (optional)
+  right-neutral.json   (optional)
+```
+
+Run from the repository root on the Host PC.
+
+```bash
+./wave.sh setup --assets ~/wave-assets
+./wave.sh calibrate   # Skip if both captures match the operator, gloves and SDK
+./wave.sh check
+./wave.sh network
+```
+
+Setup creates a private Python environment and fills in missing files in `.local/teleop/` using the evaluated hand serials, glove IDs and profiles. Existing YAML, captures and `host.env` overrides take precedence. No environment activation is needed. To replace a single capture, run `./wave.sh calibrate left` or `./wave.sh calibrate right`. The optional check compares the pair and checks file paths without connecting to hardware.
+
+The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. Recapture neutral alignment when switching SDKs.
+
+Run the relay command printed by `network` on the H2-Plus and leave it running. Then run **`./wave.sh host` on the Host PC**. Both hands start moving automatically once ready. Ctrl-C there stops both. After Wi-Fi reconnects, repeat the network step and restart the relay if the Host PC address changed.
+
+**Optional recording on Thor** requires `pyzmq` and `msgpack` in the XR environment and synchronized clocks. Run `./wave.sh tunnel USER@HOST_PC` in one terminal and `./wave.sh record` in another. Press `r` for wrist tracking, `s` to toggle recording and `q` to exit XR. Wave control continues independently on the Host PC.
+
+See [network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) or [custom host settings](#two-wave-hands-on-the-host-pc).
 
 With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input.
 
@@ -510,11 +542,14 @@ Use a qualified site YAML and a saved neutral capture for each glove. On the Hos
 
 For a different installation, create `.local/teleop/host.env` on the Host PC and set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, and `WAVE_RIGHT_CONFIG` to the absolute paths for your executable and site files. Add any SDK library environment variables your installation requires. The launcher reads this file as Bash.
 
+For the H2-Plus topology, set `WAVE_H2_IP=192.168.125.163` in that file so `wave.sh host` checks the routes and both Wave TCP ports before starting. If Wi-Fi reconnects or the Host PC address changes, rerun the network command and restart the relay with the printed address.
+
 Run each command from the repository root on the machine shown.
 
 | Machine | Command | When to run |
 | --- | --- | --- |
-| H2-Plus | `sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP` | Start first when the hands are on the H2-Plus subnets. Leave it running. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
+| Host PC | `./integrations/sharpa/tools/wave.sh network` | When using the H2-Plus subnets, add the two temporary routes and print the current Host PC address. |
+| H2-Plus | `sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP --configure` | Use the printed Host PC address. Leave the relay running while controlling the hands. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
 | Host PC | `./integrations/sharpa/tools/wave.sh check` | Optional site YAML validation with the motors idle. |
 | Host PC | `./integrations/sharpa/tools/wave.sh host` | Starts motion when both gloves and Waves are ready. Press Ctrl-C to stop both. Add `30` to stop after 30 seconds of tracking. |
 | Thor | `./integrations/sharpa/tools/wave.sh tunnel USER@HOST_PC` | Use a separate terminal and leave it open for loopback publishers. |

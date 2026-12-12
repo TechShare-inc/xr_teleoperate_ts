@@ -1,8 +1,10 @@
 # Bundled Dexim Sharpa
 
+For the evaluated dual-hand demo, start with the [H2-Plus quick start](../../README.md#h2-plus-dual-hand-quick-start). The instructions below cover custom installations.
+
 The Python package under `src/` is based on `TechShare`’s `ts-dexim-sharpa` commit `6972eaa16610f62489b7f4db61adfc6f5a5e589d`. XR launches the bundled package in a separate Python 3.10 environment to keep the Wave and XR NumPy and Pinocchio versions isolated.
 
-Activate a dedicated Python 3.10 Conda environment and run setup from the XR repository root. Setup needs access to the pinned Dexim Core and CLI Common Git dependencies.
+Activate a dedicated Python 3.10 virtual environment or Conda environment and run setup from the XR repository root. Setup needs access to the pinned Dexim Core and CLI Common Git dependencies.
 
 ### Official MANUS SDK on Linux
 
@@ -44,7 +46,7 @@ export LD_PRELOAD="$CONDA_PREFIX/lib/libstdc++fs-wave.so${LD_PRELOAD:+:$LD_PRELO
 git clone https://github.com/sharpa-robotics/sharpa-vision-retargeting-sdk.git
 ```
 
-In the site YAML, set `sharpa.retargeting.backend: vector` and set `sharpa.retargeting.assets_dir` to that clone's root. Keep the 25 Manus IDs in the same canonical order. Set `neutral_alignment` to the JSON path for this operator and SDK. `check` prints the optimizer asset manifest. The hardware profile's `optimizer_asset_manifest` and `retargeting_qualification_record` must describe the vector backend and the exact environment qualified on that hardware. Reusing a V4 qualification record is insufficient.
+In the site YAML, set `sharpa.retargeting.backend: vector` and set `sharpa.retargeting.assets_dir` to that clone's root. Keep the 25 Manus IDs in the same canonical order. Set `neutral_alignment` to the JSON path for this operator and SDK. `check` prints the optimizer asset manifest. Use the vector backend's asset hashes in the hardware profile's `optimizer_asset_manifest`. Qualification record filenames are optional metadata.
 
 ```bash
 dexim-sharpa check --config /path/to/live-left.yaml

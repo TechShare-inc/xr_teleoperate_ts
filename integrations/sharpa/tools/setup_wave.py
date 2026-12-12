@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Install the bundled Wave service in the active Python 3.10 Conda environment.
+"""Install the bundled Wave service in the active Python 3.10 environment.
 
-Native SDK artifacts stay inside the Conda environment. No hardware connection, pairing,
+Native SDK artifacts stay inside the environment. No hardware connection, pairing,
 calibration, or motion is initiated by setup.
 """
 
@@ -126,10 +126,10 @@ def prepare_sdk(root: Path, prefix: Path) -> Path:
 def setup(root: Path, *, mock: bool, manus_sdk: Path | None = None) -> None:
     conda_prefix = os.environ.get("CONDA_PREFIX")
     prefix = Path(sys.prefix).resolve()
-    if not conda_prefix or Path(conda_prefix).resolve() != prefix:
-        raise RuntimeError("Activate the target Conda environment and run its Python.")
+    if sys.prefix == sys.base_prefix and (not conda_prefix or Path(conda_prefix).resolve() != prefix):
+        raise RuntimeError("Run setup with a virtual environment or Conda Python.")
     if sys.version_info[:2] != (3, 10):
-        raise RuntimeError("The active Conda environment must use Python 3.10.")
+        raise RuntimeError("The active environment must use Python 3.10.")
     python = Path(sys.executable)
     architecture = platform.machine()
     if mock and manus_sdk is not None:
