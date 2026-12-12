@@ -19,7 +19,7 @@ from dexim.core.messages import (
     pack_data_message,
 )
 
-from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
+from teleop.robot_control.wave_session import SharpaXRSession, WaveSession, WaveTelemetry
 
 
 @pytest.fixture
@@ -222,6 +222,44 @@ def test_wave_cleans_up_after_configuration_error(tmp_path):
     finally:
         session.close()
     assert session.process.poll() != 0
+
+
+@pytest.mark.parametrize("mode", ["controller", "hand"])
+def test_sharpa_xr_drives_and_records_both_hands(tmp_path, mode):
+    session = SharpaXRSession(
+        sys.executable, tmp_path, ("left", "right"), mode, simulation=True
+    )
+    # Valid 25-point hands with right-angle bends at alternating joints.
+    points = np.array([(i // 2, (i + 1) // 2, 0) for i in range(25)]) * 0.01
+    data = Mock(
+        left_ctrl_triggerValue=2.0, right_ctrl_triggerValue=5.0,
+        left_hand_pos=points, right_hand_pos=points,
+    )
+    try:
+        def ready():
+            session.check()
+            return session.side == "left"
+
+        until(ready)
+        session.start()
+        time.sleep(0.02)
+
+        def recorded():
+            session.update(data, time.monotonic())
+            session.check()
+            hands = session.recording_by_side()
+            return all(
+                len(q) == 22 and len(target) == 22 and any(value > 0 for value in target)
+                for q, target in hands.values()
+            )
+
+        until(recorded)
+        if mode == "controller":
+            with pytest.raises(RuntimeError, match="input stopped updating"):
+                until(session.check)
+    finally:
+        session.close()
+    assert session.process.returncode == (1 if mode == "controller" else 0)
 
 
 @pytest.fixture

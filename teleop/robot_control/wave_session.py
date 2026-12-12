@@ -61,8 +61,9 @@ class WaveSamples:
 
 
 class WaveSession:
-    def __init__(self, python, config, *, simulation=False):
-        command = [python, str(Path(__file__).with_name("wave_service.py")), str(config)]
+    def __init__(self, python, config, *, simulation=False, service="wave_service.py",
+                 service_args=(), env=None):
+        command = [python, str(Path(__file__).with_name(service)), str(config), *service_args]
         if simulation:
             command.append("--mock-only")
         parent, child = socket.socketpair()
@@ -71,10 +72,12 @@ class WaveSession:
                 [*command, "--fd", str(child.fileno())],
                 pass_fds=(child.fileno(),),
                 start_new_session=True,
+                env=env,
             )
             self.connection = Connection(parent.detach())
         self.side = None
         self.closed = False
+        self.shutdown_confirmed = False
         self.started = False
         self.pending_sample = False
         self.samples = WaveSamples()
@@ -89,18 +92,23 @@ class WaveSession:
         try:
             while self.connection.poll():
                 message = receive_message(self.connection)
+                if message.get("closed"):
+                    self.shutdown_confirmed = True
                 if "error" in message:
                     raise RuntimeError(f"Wave: {message['error']}")
-                if "ready" in message:
-                    self.side = message["ready"]
-                if "sample" in message:
-                    self.samples.latest = message["sample"]
-                    self.pending_sample = False
+                self._receive_update(message)
             self._send_heartbeat(time.monotonic())
         except (EOFError, OSError) as exc:
             raise RuntimeError("Wave service closed unexpectedly") from exc
         if self.process.poll() is not None:
             raise RuntimeError(f"Wave service exited ({self.process.returncode})")
+
+    def _receive_update(self, message):
+        if "ready" in message:
+            self.side = message["ready"]
+        if "sample" in message:
+            self.samples.latest = message["sample"]
+            self.pending_sample = False
 
     def start(self):
         if self.side is None or self.started:
@@ -129,18 +137,16 @@ class WaveSession:
                 except OSError:
                     pass
             deadline = time.monotonic() + 15
-            result = {}
-            while time.monotonic() < deadline:
+            while not self.shutdown_confirmed and time.monotonic() < deadline:
                 try:
                     if not self.connection.poll(0.1):
                         continue
                     result = receive_message(self.connection)
                 except (EOFError, OSError):
                     break
-                if "closed" in result:
-                    break
+                self.shutdown_confirmed = bool(result.get("closed"))
             self.process.wait(timeout=max(0, deadline - time.monotonic()))
-            if not result.get("closed"):
+            if not self.shutdown_confirmed:
                 self._kill_workers()
                 raise RuntimeError("Wave shutdown was not confirmed. See Wave service logs.")
         except subprocess.TimeoutExpired as exc:
@@ -154,6 +160,66 @@ class WaveSession:
         # The independent crash supervisor has its own process group.
         with suppress(ProcessLookupError):
             os.killpg(self.process.pid, signal.SIGKILL)
+
+
+class SharpaXRSession(WaveSession):
+    def __init__(self, python, sdk_root, sides, input_mode, *, simulation=False):
+        self.hand_samples = {side: WaveSamples() for side in sides}
+        self.input_mode = input_mode
+        self.last_xr_poll = None
+        self.xr_seen = False
+        env = dict(os.environ)
+        libraries = str(Path(sdk_root).resolve() / "lib")
+        if env.get("LD_LIBRARY_PATH"):
+            libraries += os.pathsep + env["LD_LIBRARY_PATH"]
+        env["LD_LIBRARY_PATH"] = libraries
+        super().__init__(
+            python, sdk_root, simulation=simulation, service="sharpa_xr_service.py",
+            service_args=("--mode", input_mode, "--sides", ",".join(sides)), env=env,
+        )
+
+    def _receive_update(self, message):
+        if "hands" in message:
+            for side, sample in message["hands"].items():
+                self.hand_samples[side].latest = sample
+            self.pending_sample = False
+        super()._receive_update(message)
+
+    def take_xr_event(self, ready):
+        # TeleVuer sets this flag after writing a complete motion event.
+        # Use the previous poll as a conservative lower bound on capture time.
+        now = time.monotonic()
+        with ready.get_lock():
+            fresh = ready.value
+            ready.value = False
+        stamp = self.last_xr_poll
+        self.last_xr_poll = now
+        if fresh and stamp is not None:
+            self.xr_seen = True
+            return stamp
+        return None
+
+    def update(self, data, stamp):
+        if stamp is None:
+            return
+        if self.input_mode == "controller":
+            # TeleVuer reports 10 at rest and 0 at full trigger pull.
+            values = {
+                side: 1.0 - getattr(data, f"{side}_ctrl_triggerValue") / 10.0
+                for side in self.hand_samples
+            }
+        else:
+            values = {side: getattr(data, f"{side}_hand_pos").tolist() for side in self.hand_samples}
+        try:
+            send_message(self.connection, command="xr", stamp=stamp, values=values)
+        except ValueError as exc:
+            raise RuntimeError("invalid XR hand input") from exc
+
+    def recording_by_side(self):
+        if not self.pending_sample:
+            send_message(self.connection, command="sample")
+            self.pending_sample = True
+        return {side: samples.positions() for side, samples in self.hand_samples.items()}
 
 
 class WaveTelemetry:

@@ -475,6 +475,26 @@ The Dexim Sharpa source is bundled in this repository and runs in a dedicated Py
 
 With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input.
 
+#### Direct XR control of Sharpa on H2
+
+Run from `teleop/` on the robot. This mode connects the local Wave SDK to the left and right hands using the bundled profiles in `integrations/sharpa/examples/`. It uses the XR input selected by `--input-mode` and does not require a glove SDK or the Wave host launcher.
+
+```bash
+python teleop_hand_and_arm.py --arm=H2 --input-mode=controller \
+  --img-server-ip=192.168.125.163 --record --headless \
+  --network-interface=eth10 --ee=sharpa
+```
+
+In `controller` mode, pull each trigger to curl the corresponding hand and release it to open. In `hand` mode, the tracked finger bends drive the corresponding Wave flexion joints. The other axes retain their initial positions. Press `r` to start, `s` to toggle recording, and `q` to stop. Recording includes the measured and SDK-accepted 22-joint positions per enabled hand in radians.
+
+Install Wave SDK 5.1.0 for the robot's architecture under `/opt/sharpa-wave-sdk`. The launcher uses the bundled Sharpa Python environment when present, otherwise it uses the XR interpreter. If the Wave packages are installed in a separate environment, specify its executable with `--wave-python`. Use `--sharpa-sdk-root` to override the SDK path or `--sharpa-side=left` or `--sharpa-side=right` for a single hand. The bundled profiles identify the expected devices and firmware versions.
+
+To install the Python dependencies for direct XR control, activate a Python 3.10 Conda environment and run this from the repository root. The setup flag skips installation of the glove binding. The runtime command above uses hardware unless `--sim` is supplied.
+
+```bash
+python integrations/sharpa/tools/setup_wave.py --mock
+```
+
 #### Ubuntu Wave host with Thor XR recording
 
 Connect the wireless MANUS dongle and license key to the Ubuntu Host PC. The host runs the MANUS SDK, retargets the glove data, drives the Wave, and publishes its measured positions and accepted targets. Set up the host and capture neutral alignment for the actual glove and SDK before live operation. [MANUS Linux SDK and Wave setup](integrations/sharpa/README.md#official-manus-sdk-on-linux)
