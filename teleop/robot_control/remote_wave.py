@@ -146,8 +146,8 @@ class RemoteWaveController:
             raise RuntimeError("Update the Host PC Wave service for smooth tracking")
         self._begin("start", cancelled, neutral=neutral, blend=blend)
 
-    def replay_start(self, left, right):
-        self._begin("replay", left=list(left), right=list(right))
+    def replay_start(self, left, right, cancelled=None):
+        self._begin("replay", cancelled, left=list(left), right=list(right))
 
     def replay_target(self, left, right):
         self.tick()

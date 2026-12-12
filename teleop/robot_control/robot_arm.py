@@ -1442,6 +1442,9 @@ class H2_ArmController:
         self.lowstate_buffer = DataBuffer()
         self.mode_machine = None
         self.lowstate_sub_ready = False
+        self._stop = threading.Event()
+        self._last_feedback = 0.0
+        self._write_failed = False
 
         # initialize subscribe thread
         self.subscribe_thread = threading.Thread(target=self._subscribe_motor_state)
@@ -1496,8 +1499,8 @@ class H2_ArmController:
         logger_mp.info("Initialize H2_ArmController OK!")
 
     def _subscribe_motor_state(self):
-        while True:
-            msg = self.lowstate_subscriber.Read()
+        while not self._stop.is_set():
+            msg = self.lowstate_subscriber.Read(timeout=0.1)
             if msg is not None:
                 lowstate = H2_LowState()
                 for id in range(35):
@@ -1505,6 +1508,7 @@ class H2_ArmController:
                     lowstate.motor_state[id].dq = msg.motor_state[id].dq
                 self.lowstate_buffer.SetData(lowstate)
                 self.mode_machine = msg.mode_machine
+                self._last_feedback = time.monotonic()
                 self.lowstate_sub_ready = True
             time.sleep(0.002)
 
@@ -1519,7 +1523,7 @@ class H2_ArmController:
         if self.motion_mode:
             self.msg.motor_cmd[H2_JointIndex.kNotUsedJoint0].q = 1.0
 
-        while True:
+        while not self._stop.is_set():
             start_time = time.time()
 
             with self.ctrl_lock:
@@ -1537,7 +1541,8 @@ class H2_ArmController:
                 self.msg.motor_cmd[id].tau = arm_tauff_target[idx]
 
             self.msg.crc = self.crc.Crc(self.msg)
-            self.lowcmd_publisher.Write(self.msg)
+            if self.lowcmd_publisher.Write(self.msg) is False:
+                self._write_failed = True
 
             current_time = time.time()
             all_t_elapsed = current_time - start_time
@@ -1572,6 +1577,23 @@ class H2_ArmController:
         for weight in np.linspace(1, 0, num=101):
             self.msg.motor_cmd[H2_JointIndex.kNotUsedJoint0].q = weight
             time.sleep(0.02)
+
+    def check_replay(self):
+        if self._write_failed or not self.publish_thread.is_alive():
+            raise RuntimeError("H2 DDS command publisher failed during replay")
+        if not self.subscribe_thread.is_alive() or time.monotonic() - self._last_feedback > 0.5:
+            raise RuntimeError("H2 DDS feedback stopped during replay")
+
+    def close(self):
+        """Finish publishing before closing the underlying DDS endpoints."""
+        self._stop.set()
+        for thread, channel in ((self.publish_thread, self.lowcmd_publisher),
+                                (self.subscribe_thread, self.lowstate_subscriber)):
+            thread.join(timeout=1)
+            if thread.is_alive():
+                raise RuntimeError(f"H2 DDS thread did not stop: {thread.name}")
+            channel.Close()
+        logger_mp.info("H2 replay DDS publisher and subscriber closed.")
 
     def hold_current_pose(self):
         with self.ctrl_lock:
