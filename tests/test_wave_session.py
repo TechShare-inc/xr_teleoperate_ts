@@ -19,7 +19,7 @@ from dexim.core.messages import (
     pack_data_message,
 )
 
-from teleop.robot_control.wave_session import WaveSession
+from teleop.robot_control.wave_session import SharpaXRSession, WaveSession, WaveTelemetry
 
 
 @pytest.fixture
@@ -84,6 +84,55 @@ def until(check, timeout=5):
     pytest.fail("Timed out waiting for Wave")
 
 
+def test_wave_telemetry_tracks_streams_independently_and_ignores_older_samples(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    context = zmq.Context()
+    publisher = context.socket(zmq.XPUB)
+    publisher.bind("tcp://127.0.0.1:*")
+    endpoint = publisher.getsockopt_string(zmq.LAST_ENDPOINT)
+    telemetry = WaveTelemetry(endpoint, "hand", max_sample_age=0.3)
+    topics = TopicBuilder()
+    observation = topics.observation.joint_state("hand")
+    action = topics.action.joint_cmd("hand")
+    measured = [0.1] * 22
+    accepted = [0.2] * 22
+
+    def send(topic, stamp, positions):
+        publisher.send_multipart(pack_data_message(
+            topic, now if topic == observation else stamp,
+            {"stamp": stamp, "q": positions},
+        ))
+
+    def wait_for_subscription(topic_set):
+        while publisher.poll(0):
+            subscribed, *topic = publisher.recv()
+            if subscribed:
+                topic_set.add(bytes(topic))
+        return {observation, action} <= topic_set
+
+    try:
+        assert telemetry.recording_positions() == ([], [])
+        subscriptions = set()
+        until(lambda: wait_for_subscription(subscriptions))
+        send(observation, now, measured)
+        send(observation, now - 0.1, [0.0] * 22)
+        send(action, now, accepted)
+        until(lambda: telemetry.recording_positions() == (measured, accepted))
+        assert telemetry.recording_stamps == {"state": now, "action": now}
+
+        now += 0.4
+        send(observation, now, measured)
+        until(lambda: telemetry.recording_positions() == (measured, []))
+        assert telemetry.recording_stamps == {"state": now}
+        send(action, now, accepted)
+        until(lambda: telemetry.recording_positions() == (measured, accepted))
+    finally:
+        telemetry.close()
+        publisher.close(linger=0)
+        context.term()
+
+
 @pytest.mark.parametrize("input_after_start", [None, False, True])
 def test_wave_requires_operator_start_and_fresh_input(mock_wave, input_after_start):
     session, publish = mock_wave
@@ -112,6 +161,8 @@ def test_wave_requires_operator_start_and_fresh_input(mock_wave, input_after_sta
         state, action = session.recording_positions()
         if action and state:
             assert len(state) == len(action) == 22
+            assert set(session.recording_stamps) == {"state", "action"}
+            assert min(session.recording_stamps.values()) > before_start
             actions.add(tuple(action))
         return len(actions) >= 3
 
@@ -129,6 +180,38 @@ def test_wave_requires_operator_start_and_fresh_input(mock_wave, input_after_sta
     assert session.process.wait(timeout=5) != 0
 
 
+@pytest.mark.parametrize("stall_xr", [False, True])
+def test_wave_stops_while_tracking(mock_wave, stall_xr):
+    session, publish = mock_wave
+
+    def standby():
+        publish()
+        session.check()
+        return session.side is not None
+
+    until(standby)
+    session.start()
+
+    def tracking():
+        publish()
+        session.check()
+        return bool(session.recording_positions()[1])
+
+    until(tracking)
+    if not stall_xr:
+        session.close()
+        assert session.process.returncode == 0
+        return
+
+    deadline = time.monotonic() + 4
+    while session.process.poll() is None and time.monotonic() < deadline:
+        publish()
+        time.sleep(0.01)
+    assert session.process.poll() == 1
+    with pytest.raises(RuntimeError, match="XR heartbeat lost"):
+        session.check()
+
+
 def test_wave_cleans_up_after_configuration_error(tmp_path):
     config = tmp_path / "invalid.yaml"
     config.write_text("{}")
@@ -141,12 +224,49 @@ def test_wave_cleans_up_after_configuration_error(tmp_path):
     assert session.process.poll() != 0
 
 
-@pytest.mark.parametrize("recover", [True, False])
-def test_wave_skips_failed_solve_without_renewing_deadline(monkeypatch, recover):
+@pytest.mark.parametrize("mode", ["controller", "hand"])
+def test_sharpa_xr_drives_and_records_both_hands(tmp_path, mode):
+    session = SharpaXRSession(
+        sys.executable, tmp_path, ("left", "right"), mode, simulation=True
+    )
+    # Valid 25-point hands with right-angle bends at alternating joints.
+    points = np.array([(i // 2, (i + 1) // 2, 0) for i in range(25)]) * 0.01
+    data = Mock(
+        left_ctrl_triggerValue=2.0, right_ctrl_triggerValue=5.0,
+        left_hand_pos=points, right_hand_pos=points,
+    )
+    try:
+        def ready():
+            session.check()
+            return session.side == "left"
+
+        until(ready)
+        session.start()
+        time.sleep(0.02)
+
+        def recorded():
+            session.update(data, time.monotonic())
+            session.check()
+            hands = session.recording_by_side()
+            return all(
+                len(q) == 22 and len(target) == 22 and any(value > 0 for value in target)
+                for q, target in hands.values()
+            )
+
+        until(recorded)
+        if mode == "controller":
+            with pytest.raises(RuntimeError, match="input stopped updating"):
+                until(session.check)
+    finally:
+        session.close()
+    assert session.process.returncode == (1 if mode == "controller" else 0)
+
+
+@pytest.fixture
+def mock_wave_node(monkeypatch):
     from dexim.sharpa.model import mock_model
     from dexim.sharpa.node import node as node_module
     from dexim.sharpa.node.config import RetargetingConfig, SharpaConfig, SharpaNodeConfig
-    from dexim.sharpa.node.retargeter import RetargetingResult
 
     monkeypatch.setattr(
         node_module.PubSubDeviceNode,
@@ -175,13 +295,51 @@ def test_wave_skips_failed_solve_without_renewing_deadline(monkeypatch, recover)
     monkeypatch.setattr(node, "report_status", Mock())
     node.generation = 1
     node._requested = node._armed = True
+    return node, clock, receiver, publisher
+
+
+def test_wave_target_uses_remaining_source_lifetime(mock_wave_node, monkeypatch):
+    from dexim.sharpa.node import node as node_module
+    from dexim.sharpa.node.retargeter import RetargetingResult
+
+    node, clock, receiver, publisher = mock_wave_node
+    node._source_floor = 99.0
+    monkeypatch.setattr(node_module, "normalize_hand_state", Mock(return_value=np.zeros((25, 7))))
+    receiver.receive.return_value = HandState(42, "left", 99.61, [])
+    node.retargeter.poll.return_value = RetargetingResult(
+        frame_index=1, side="left", glove_id=42, generation=1,
+        submitted_at=100.0, completed_at=100.0, deadline=100.1, q=np.zeros(22),
+        accepted=True, rejection_reason=None, solver_success=True, native_success=True,
+        return_status="success",
+        solve_time_s=0.001, joint_names=node.interface.model.names,
+    )
+    node._run_pipeline()
+    assert node.fault is None
+    assert node.retargeter.submit.call_args.kwargs["deadline"] == pytest.approx(100.01)
+    assert node.interface.write.call_args.kwargs["deadline"] == pytest.approx(100.01)
+    publisher.publish_action.assert_called_once()
+
+    receiver.receive.return_value = None
+    clock.return_value = max(100.02, node._next_tick)
+    node._run_pipeline()
+    assert node.fault == "input freshness deadline exceeded"
+    node.interface.write.assert_called_once()
+    node.interface.disarm.assert_called_once()
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_wave_skips_failed_solve_without_renewing_deadline(mock_wave_node, recover):
+    from dexim.sharpa.node.retargeter import RetargetingResult
+
+    node, clock, _, publisher = mock_wave_node
+    interface, retargeter = node.interface, node.retargeter
     node._input_at = 100.0
     failure = RetargetingResult(
         frame_index=1, side="left", glove_id=42, generation=1,
         submitted_at=100.0, completed_at=100.0, deadline=100.2, q=None,
         accepted=False, rejection_reason="native optimizer reported failure",
         solver_success=False, native_success=False, return_status="iteration limit",
-        solve_time_s=0.001, joint_names=model.names,
+        solve_time_s=0.001, joint_names=interface.model.names,
     )
     retargeter.poll.return_value = failure
     node._run_pipeline()

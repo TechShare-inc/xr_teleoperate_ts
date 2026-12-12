@@ -174,7 +174,11 @@ def calibrate_neutral(config_path, output):
 
 
 @sharpa_group.command(name="teleop")
-@click.option("--config", "config_path", required=True, type=click.Path(exists=True))
+@click.option(
+    "--config", "config_path", required=True, multiple=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Repeat for simultaneous left and right Wave control.",
+)
 @click.option(
     "--seconds",
     default=0.0,
@@ -185,10 +189,10 @@ def calibrate_neutral(config_path, output):
     "--report", default="/tmp/sharpa-teleop.json", type=click.Path(path_type=Path)
 )
 def teleop(config_path, seconds, report):
-    """Start local live Manus-to-Wave teleop. Ctrl-C stops and releases."""
+    """Start one or two local MANUS-to-Wave controllers. Ctrl-C stops them."""
     if not math.isfinite(seconds):
         raise click.ClickException("seconds must be finite")
-    config = _load(config_path)
+    configs = [_load(path) for path in config_path]
     from loguru import logger
 
     logger.remove()
@@ -200,15 +204,18 @@ def teleop(config_path, seconds, report):
     from dexim.sharpa.teleop.runtime import run_teleop
 
     try:
-        result = run_teleop(config, seconds=seconds, report_path=report)
+        result = run_teleop(configs, seconds=seconds, report_path=report)
     except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Stopped; motors disabled. Report: {report}")
-    timing = result.get("node", {}).get("metrics", {}).get("source_to_sdk_ack", {})
-    if timing:
-        click.echo(
-            f"Callback-to-SDK acknowledgement p95: {timing['p95_s'] * 1000:.1f} ms"
-        )
+    hand_reports = result.get("hands", {"": result})
+    for side, hand in hand_reports.items():
+        timing = hand.get("node", {}).get("metrics", {}).get("source_to_sdk_ack", {})
+        if timing:
+            label = f"{side.title()} callback" if side else "Callback"
+            click.echo(
+                f"{label}-to-SDK acknowledgement p95: {timing['p95_s'] * 1000:.1f} ms"
+            )
 
 
 @sharpa_group.command()

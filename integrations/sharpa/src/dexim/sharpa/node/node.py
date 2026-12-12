@@ -265,16 +265,22 @@ class SharpaControlNode(PubSubDeviceNode):
         if (
             stamp <= self._source_highwater
             or stamp <= self._source_floor
-            or source_age > self.config.input_timeout_s
+            or source_age >= self.config.input_timeout_s
             or source_age < -self.config.source_clock_skew_s
         ):
             self.input_drop_count += 1
             return
+        # Convert capture age to the monotonic clock used by the control loop.
+        input_at = now - max(0.0, source_age)
+        input_deadline = input_at + self.config.input_timeout_s
         with self._stage("normalize"):
             points = normalize_hand_state(state, self.config.sharpa)
             if self._alignment is not None:
                 points = align_points(points, self._alignment)
-        self._source_highwater, self._input_at = stamp, now
+        if self._clock() >= input_deadline:
+            self.input_drop_count += 1
+            return
+        self._source_highwater, self._input_at = stamp, input_at
         self._selected_count += 1
         self._samples["source_age"].append(source_age)
         self._frame_index += 1
@@ -287,12 +293,12 @@ class SharpaControlNode(PubSubDeviceNode):
             generation=self.generation,
             side=state.side,
             glove_id=state.glove_id,
-            deadline=now + self.config.input_timeout_s,
+            deadline=input_deadline,
         )
         if self._result_due_at is None:
-            self._result_due_at = now + min(
-                self.config.input_timeout_s,
-                self.config.sharpa.retargeting.result_timeout_s,
+            self._result_due_at = min(
+                input_deadline,
+                now + self.config.sharpa.retargeting.result_timeout_s,
             )
 
     def _run_pipeline(self) -> None:
@@ -327,7 +333,7 @@ class SharpaControlNode(PubSubDeviceNode):
                     self._epoch_at, self._source_floor = now, self._wall()
                 return
             if state is not None:
-                self._accept_input(state, now)
+                self._accept_input(state, self._clock())
             input_at = self._epoch_at if self._input_at is None else self._input_at
             input_age = self._clock() - input_at
             self._samples["input_age"].append(input_age)

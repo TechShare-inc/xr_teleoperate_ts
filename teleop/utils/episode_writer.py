@@ -118,6 +118,7 @@ class EpisodeWriter():
             f.write('"text": ' + json.dumps(self.text, ensure_ascii=False, indent=4) + ',\n')
             f.write('"data": [\n')
         self.first_item = True   # Flag to handle commas in JSON array
+        self.incomplete_reason = None
 
         if self.rerun_log:
             self.online_logger = RerunLogger(prefix="online/", IdxRangeBoundary = 60, memory_limit="300MB")
@@ -157,7 +158,7 @@ class EpisodeWriter():
                 pass
         
             # Check if save_episode was triggered
-            if self.need_save and self.item_data_queue.empty():
+            if self.need_save and not self.is_available and self.item_data_queue.empty():
                 self._save_episode()
 
     def _process_item_data(self, item_data):
@@ -202,10 +203,12 @@ class EpisodeWriter():
             logger_mp.info(f"==> episode_id:{self.episode_id}  item_id:{idx}  current_time:{curent_record_time}")
             self.rerun_logger.log_item_data(item_data)
 
-    def save_episode(self):
+    def save_episode(self, *, incomplete_reason=None):
         """
         Trigger the save operation. This sets the save flag, and the process_queue thread will handle it.
         """
+        if incomplete_reason is not None:
+            self.incomplete_reason = incomplete_reason
         self.need_save = True  # Set the save flag
         logger_mp.info(f"==> Episode saved start...")
 
@@ -214,7 +217,11 @@ class EpisodeWriter():
         Save the episode data to a JSON file.
         """
         with open(self.json_path, "a", encoding="utf-8") as f:
-            f.write("\n]\n}")      # Close the JSON array and object
+            f.write("\n]")
+            if self.incomplete_reason is not None:
+                f.write(',\n"incomplete_reason": ')
+                json.dump(self.incomplete_reason, f, ensure_ascii=False)
+            f.write("\n}")
 
         self.need_save = False     # Reset the save flag
         self.is_available = True   # Mark the class as available after saving
@@ -225,7 +232,7 @@ class EpisodeWriter():
         Stop the worker thread and ensure all tasks are completed.
         """
         self.item_data_queue.join()
-        if not self.is_available:  # If self.is_available is False, it means there is still data not saved.
+        if not self.is_available and not self.need_save:
             self.save_episode()
         while not self.is_available:
             time.sleep(0.01)

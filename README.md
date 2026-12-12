@@ -226,8 +226,13 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 |   `--display-mode`    |  Choose XR display mode (how to view the robot perspective)  | `immersive` (immersive)`ego` (pass-through + small first-person window)`pass-through` (pass-through only) |    `immersive`    |
 |        `--arm`        |      Select the robot arm type (see 0. 📖 Introduction)       | `G1_29` `G1_23` `H1_2` `H1` `H2` `R1_A5` `R1_A7` |      `G1_29`      |
 |        `--ee`         | Select the end-effector type of the arm (see 0. 📖 Introduction) | `dex1` `dex1_internal` `dex3` `inspire_ftp` `inspire_dfx` `brainco` `sharpa_wave` |       None        |
-| `--wave-python` | Override the Wave environment's Python executable | Path to Python 3.10 | `integrations/sharpa/.venv/bin/python` |
-| `--wave-config` | Dexim Sharpa site YAML | Required for `sharpa_wave` | None |
+| `--wave-python` | Python executable in the Wave Conda environment | Required when XR runs the local Wave service | None |
+| `--wave-config` | Dexim Sharpa site YAML | Required when XR runs the local Wave service | None |
+| `--wave-endpoint` | Subscribe to telemetry from a separately operated Wave host | TCP endpoint with `--ee sharpa_wave --record` | None |
+| `--wave-node-id` | Match the left node ID in the Wave host's YAML | Node ID | `sharpa` |
+| `--wave-right-endpoint` | Subscribe to right Wave telemetry | TCP endpoint with `--ee sharpa_wave --record` | None |
+| `--wave-right-node-id` | Match the right node ID in the Wave host's YAML | Node ID | `sharpa-right` |
+| `--wave-max-sample-age` | Maximum age in seconds for a Wave sample recorded from the host | Positive number | `0.3` |
 |   `--img-server-ip`   | Set the image server IP address for receiving image streams and configuring WebRTC signaling |                        `IPv4` address                        | `192.168.123.164` |
 | `--network-interface` |    Set the network interface for CycloneDDS communication    |                    Network Interface Name                    |      `None`       |
 
@@ -466,13 +471,80 @@ For a G1-29 equipped with internally wired Dex1 grippers, use `--arm G1_29 --ee 
 
 ### Sharpa Wave with Manus
 
-The Dexim Sharpa source is bundled in this repository. Activate a separate Python 3.10 Conda environment and run setup from the XR repository root. Prepare a site YAML for the qualified left Metagloves Pro and Wave pair. [Wave setup and site configuration, including ARM64](integrations/sharpa/README.md)
+The Dexim Sharpa source is bundled in this repository and runs in a dedicated Python 3.10 Conda environment. Prepare a site YAML for the qualified left Metagloves Pro and Wave pair. [Wave setup and site configuration](integrations/sharpa/README.md)
+
+With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input.
+
+#### Direct XR control of Sharpa on H2
+
+Run from `teleop/` on the robot. This mode connects the local Wave SDK to the left and right hands using the bundled profiles in `integrations/sharpa/examples/`. It uses the XR input selected by `--input-mode` and does not require a glove SDK or the Wave host launcher.
 
 ```bash
-python integrations/sharpa/tools/setup_wave.py
+python teleop_hand_and_arm.py --arm=H2 --input-mode=controller \
+  --img-server-ip=192.168.125.163 --record --headless \
+  --network-interface=eth10 --ee=sharpa
 ```
 
-From the XR environment, run the usual command in `teleop/` with the Wave option and path to the site YAML.
+In `controller` mode, pull each trigger to curl the corresponding hand and release it to open. In `hand` mode, the tracked finger bends drive the corresponding Wave flexion joints. The other axes retain their initial positions. Press `r` to start, `s` to toggle recording, and `q` to stop. Recording includes the measured and SDK-accepted 22-joint positions per enabled hand in radians.
+
+Install Wave SDK 5.1.0 for the robot's architecture under `/opt/sharpa-wave-sdk`. The launcher uses the bundled Sharpa Python environment when present, otherwise it uses the XR interpreter. If the Wave packages are installed in a separate environment, specify its executable with `--wave-python`. Use `--sharpa-sdk-root` to override the SDK path or `--sharpa-side=left` or `--sharpa-side=right` for a single hand. The bundled profiles identify the expected devices and firmware versions.
+
+To install the Python dependencies for direct XR control, activate a Python 3.10 Conda environment and run this from the repository root. The setup flag skips installation of the glove binding. The runtime command above uses hardware unless `--sim` is supplied.
+
+```bash
+python integrations/sharpa/tools/setup_wave.py --mock
+```
+
+#### Ubuntu Wave host with Thor XR recording
+
+Connect the wireless MANUS dongle and license key to the Ubuntu Host PC. The host runs the MANUS SDK, retargets the glove data, drives the Wave, and publishes its measured positions and accepted targets. Set up the host and capture neutral alignment for the actual glove and SDK before live operation. [MANUS Linux SDK and Wave setup](integrations/sharpa/README.md#official-manus-sdk-on-linux)
+
+On the Host PC, set `data_endpoint: tcp://127.0.0.1:5556` and `bind_data: true` in the site YAML. From the Wave environment, start tracking locally. Press Ctrl-C there to stop and release the Wave.
+
+You can start the Host PC service with XR closed. It keeps controlling the Wave and publishing joint telemetry when Thor connects, disconnects, or exits.
+
+```bash
+dexim-sharpa teleop --config /home/operator/wave/live-left.yaml
+```
+
+On Thor, install `pyzmq` and `msgpack` in the XR Python environment and synchronize both computers' clocks. If the publisher binds to loopback as above, leave this forwarding command running in a separate Thor terminal.
+
+```bash
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:5556:127.0.0.1:5556 operator@192.168.125.50
+```
+
+Run the XR recorder from `teleop/` on Thor.
+
+```bash
+python teleop_hand_and_arm.py --arm H2 --ee sharpa_wave --record \
+  --wave-endpoint tcp://127.0.0.1:5556
+```
+
+Press `r` to start XR wrist tracking, `s` to toggle episode recording, and `q` to exit Thor. Stop the Wave at the Host PC. In this mode Thor skips automatic arm homing because it has no Wave shutdown confirmation. Pass `--wave-node-id` if the site YAML changes the default node ID. If the publisher is reachable over a private network, Thor can use its address directly as the endpoint.
+
+Each recorded XR frame includes the latest fresh measured hand positions in `states.left_ee.qpos` and SDK-accepted targets in `actions.left_ee.qpos`. Both use the canonical 22-joint order and radians, with source Unix timestamps in `stamp`. Thor requires both streams to start recording. If either expires during recording, Thor saves the episode with an `incomplete_reason` in `data.json`. Press `s` to start a new episode after both streams recover.
+
+#### Two Wave hands on the Host PC
+
+Use a qualified site YAML and a saved neutral capture for each glove. On the Host PC, activate the Wave environment and place the site files at `.local/teleop/left.yaml` and `.local/teleop/right.yaml`. Use the same Wave SDK installation for both. The launcher assumes node `sharpa` on `tcp://127.0.0.1:5556` and `sharpa-right` on `tcp://127.0.0.1:5557` for recording. [Wave setup and calibration](integrations/sharpa/README.md)
+
+For a different installation, create `.local/teleop/host.env` on the Host PC and set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, and `WAVE_RIGHT_CONFIG` to the absolute paths for your executable and site files. Add any SDK library environment variables your installation requires. The launcher reads this file as Bash.
+
+Run each command from the repository root on the machine shown.
+
+| Machine | Command | When to run |
+| --- | --- | --- |
+| H2-Plus | `sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP` | Start first when the hands are on the H2-Plus subnets. Leave it running. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
+| Host PC | `./integrations/sharpa/tools/wave.sh check` | Optional site YAML validation with the motors idle. |
+| Host PC | `./integrations/sharpa/tools/wave.sh host` | Starts motion when both gloves and Waves are ready. Press Ctrl-C to stop both. Add `30` to stop after 30 seconds of tracking. |
+| Thor | `./integrations/sharpa/tools/wave.sh tunnel USER@HOST_PC` | Use a separate terminal and leave it open for loopback publishers. |
+| Thor | `./integrations/sharpa/tools/wave.sh record` | Run in the XR Python environment. Press `r` for XR wrist tracking, `s` to toggle recording, and `q` to exit. |
+
+The Host PC controls and publishes independently of Thor. A fault on either side stops both Waves. The launcher prints the report path under `.local/teleop/runs/`. Thor records in `states.left_ee`, `states.right_ee`, `actions.left_ee`, and `actions.right_ee`. Recording requires fresh samples from both hands. With two gloves, unchanged SDK poses do not refresh either hand's input deadline.
+
+#### Local Wave service
+
+Set up the Wave Conda environment on the XR host. From the XR environment, run the launcher in `teleop/` with the site YAML and the Wave environment's Python. [Local Wave setup, including ARM64](integrations/sharpa/README.md)
 
 ```bash
 python teleop_hand_and_arm.py --arm G1_29 --ee sharpa_wave \
@@ -480,7 +552,7 @@ python teleop_hand_and_arm.py --arm G1_29 --ee sharpa_wave \
   --wave-python /path/to/wave/conda/env/bin/python
 ```
 
-With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input. Press `r` after startup to enable tracking. The Wave node requires a fresh Manus frame after start. A Wave fault disarms the hand and ends the XR session. Press `q` or Ctrl-C to shut down Wave before arm homing. `--record` saves measured Wave positions and SDK-acknowledged targets on the configured side in canonical joint order.
+Press `r` after startup to enable tracking. The Wave node waits for a fresh MANUS frame before it can move. A Wave fault disarms the hand, and loss of the XR heartbeat shuts down the local Wave service. Press `q` or Ctrl-C to exit. XR homes the arms once Wave shutdown is confirmed. `--record` saves measured Wave positions and SDK-acknowledged targets on the configured side in canonical joint order.
 
 For a mock Wave, use `interface.mode: mock` and point `subscriber.address` at a publisher of compatible Dexim `HandState` messages. `--sim` accepts only a mock Wave configuration. The mock integration tests provide a synthetic publisher and run from the XR repository root.
 

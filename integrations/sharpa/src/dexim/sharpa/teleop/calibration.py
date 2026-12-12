@@ -83,6 +83,7 @@ def capture_alignment(config, output):
             json.dumps(
                 {
                     "glove_id": config.sharpa.get_glove_id(),
+                    "side": config.sharpa.side,
                     "joint_ids": config.sharpa.retargeting.joint_ids,
                 }
             )

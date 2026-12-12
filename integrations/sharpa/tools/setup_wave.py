@@ -132,14 +132,14 @@ def setup(root: Path, *, mock: bool, manus_sdk: Path | None = None) -> None:
         raise RuntimeError("The active Conda environment must use Python 3.10.")
     python = Path(sys.executable)
     architecture = platform.machine()
-    if manus_sdk is not None and (mock or architecture != "aarch64"):
-        raise RuntimeError("--manus-sdk is only used for live Linux aarch64 setup.")
+    if mock and manus_sdk is not None:
+        raise RuntimeError("--manus-sdk is only used for live Linux setup.")
     if not mock:
         if platform.system() != "Linux" or architecture not in {"x86_64", "aarch64"}:
             raise RuntimeError(
                 "Integrated setup requires Linux x86_64 or aarch64."
             )
-        if architecture == "aarch64":
+        if manus_sdk is not None or architecture == "aarch64":
             if manus_sdk is None or not (manus_sdk / "setup.py").is_file():
                 raise RuntimeError(
                     "Pass --manus-sdk /path/to/MANUS-SDK/Python "
@@ -161,7 +161,7 @@ def setup(root: Path, *, mock: bool, manus_sdk: Path | None = None) -> None:
     )
     if manus_sdk is not None:
         # The vendor wheel metadata omits the platform binaries. An editable
-        # install keeps the extracted ARM64 libraries in the SDK's search path.
+        # install keeps the extracted platform libraries in the SDK's search path.
         run(
             python, "-m", "pip", "install", "--no-user", "cffi>=1.15,<3",
             "-e", manus_sdk.resolve(), cwd=root,
@@ -169,8 +169,8 @@ def setup(root: Path, *, mock: bool, manus_sdk: Path | None = None) -> None:
         run(
             python,
             "-c",
-            "from dexim.sharpa.teleop.manus_arm64 import ManusArm64; "
-            "sdk = ManusArm64(); assert callable(sdk.lib.CoreSdk_InitializeIntegrated)",
+            "from dexim.sharpa.teleop.manus_sdk32 import ManusSdk32; "
+            "sdk = ManusSdk32(); assert callable(sdk.lib.CoreSdk_InitializeIntegrated)",
             cwd=root,
         )
     elif not mock:
@@ -208,7 +208,7 @@ def main() -> int:
     parser.add_argument(
         "--manus-sdk",
         type=Path,
-        help="Official MANUS 3.2 Linux SDK Python directory (aarch64)",
+        help="Official MANUS 3.2 Linux SDK Python directory (Linux x86_64 or aarch64)",
     )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]

@@ -2,21 +2,27 @@
 
 The Python package under `src/` is based on `TechShare`’s `ts-dexim-sharpa` commit `6972eaa16610f62489b7f4db61adfc6f5a5e589d`. XR launches the bundled package in a separate Python 3.10 environment to keep the Wave and XR NumPy and Pinocchio versions isolated.
 
-Activate a dedicated Python 3.10 Conda environment and run setup from the XR repository root. Setup needs access to the pinned Dexim Core and CLI Common Git dependencies. The Linux x86_64 live setup builds the pinned Manus 3.1.1 binding and requires Git LFS, a C++17 compiler, and access to the private TechShare Manus SDK repositories.
+Activate a dedicated Python 3.10 Conda environment and run setup from the XR repository root. Setup needs access to the pinned Dexim Core and CLI Common Git dependencies.
 
-```bash
-python integrations/sharpa/tools/setup_wave.py
-```
-
-For live use, copy `examples/live-left.yaml` to your local site directory and fill in your qualified left-hand pairing. The reference pairing used Wave SDK 5.1.0 and Manus V4 retargeting assets. Supply those native assets, a matching qualified hardware profile, and the saved neutral alignment. Paths in the YAML are relative to the file unless absolute. Replace the example joint IDs with those from the qualified Manus skeleton in their canonical order. [XR run command](../../README.md#sharpa-wave-with-manus)
-
-### Linux ARM64
+### Official MANUS SDK on Linux
 
 Extract the official MANUS 3.2 Linux SDK and pass its `Python` directory to setup. Follow the vendor’s Linux setup for USB dependencies, udev rules, and integrated SDK licensing. [MANUS Linux SDK](https://docs.manus-meta.com/3.2.0/Plugins/SDK/Linux/)
 
 ```bash
 python integrations/sharpa/tools/setup_wave.py --manus-sdk /path/to/MANUS-SDK/Python
 ```
+
+On Ubuntu 22.04 or 24.04 x86-64, use the SDK's AMD64 libraries and the x86-64 Wave SDK for CPython 3.10. Plug the wireless MANUS dongle and SDK license key directly into the Ubuntu host for integrated mode. Start and stop Wave control on Ubuntu with `dexim-sharpa teleop`. Thor subscribes to the host's telemetry for recording. [Host and Thor commands](../../README.md#ubuntu-wave-host-with-thor-xr-recording)
+
+For Wave hands on separate subnets behind an H2-Plus, see the [H2-Plus routing and rollback instructions](H2-plus-wave-network.md).
+
+Pass `--config` twice to control one left and one right Wave from the same Host PC. The runtime shares a single MANUS connection and Wave SDK manager. Each hand keeps its own hardware profile, neutral capture, and telemetry endpoint. [Two-hand launch and Thor recording](../../README.md#two-wave-hands-on-the-host-pc)
+
+For live use, copy `examples/live-left.yaml` to your site directory and fill in your qualified left-hand pairing. The reference pairing used Wave SDK 5.1.0 and Manus V4 retargeting assets. Supply the native assets, a matching qualified hardware profile, and the saved neutral alignment. Relative paths in the YAML resolve from the file's directory. Replace the example joint IDs with those from the qualified Manus skeleton in their canonical order.
+
+For an existing Linux x86-64 deployment using the pinned MANUS 3.1.1 binding, run `python integrations/sharpa/tools/setup_wave.py` with Git LFS, a C++17 compiler, and access to the private TechShare Manus SDK repositories.
+
+### Linux ARM64
 
 For ARM64, install the Wave SDK ARM64 archive with its CPython 3.10 extension and use the vector backend with Sharpa's public Vision Teleop link mappings and URDF. This path uses Pinocchio and SciPy and does not load the V4 libraries. [Wave SDK releases](https://github.com/sharpa-robotics/sharpa-wave-sdk/releases) · [Vision Teleop assets](https://github.com/sharpa-robotics/sharpa-vision-retargeting-sdk)
 
@@ -65,5 +71,8 @@ For software-only verification, use the bundled mock runner and XR integration t
 python integrations/sharpa/tools/setup_wave.py --mock
 python integrations/sharpa/tools/mock_session.py \
   --config integrations/sharpa/examples/mock.yaml --output /tmp/xr-wave-mock.json
-python -m pytest -q tests/test_wave_session.py
+python -m pytest -q tests/test_wave_session.py tests/test_wave_manus_sdk32.py \
+  tests/test_wave_vector_solver.py
 ```
+
+Set `SHARPA_VISION_ASSETS` to the Vision Teleop checkout to run the vector solver test that uses its URDF and link mappings.
