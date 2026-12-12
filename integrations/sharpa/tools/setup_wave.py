@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Install the bundled Wave service in its isolated Python 3.10 environment.
+"""Install the bundled Wave service in the active Python 3.10 Conda environment.
 
-Native SDK artifacts stay inside .venv. No hardware connection, pairing,
+Native SDK artifacts stay inside the Conda environment. No hardware connection, pairing,
 calibration, or motion is initiated by setup.
 """
 
@@ -11,8 +11,8 @@ import argparse
 import json
 import os
 import platform
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 SDK_REPOSITORY = "https://github.com/TechShare-inc/manus-sdk-python.git"
@@ -85,21 +85,6 @@ def require_native_library(path: Path) -> None:
         raise RuntimeError(f"Expected a Linux ELF library: {path}")
 
 
-def require_python310(python: Path, root: Path) -> None:
-    version = run(
-        python,
-        "-c",
-        "import sys; print('%d.%d' % sys.version_info[:2])",
-        cwd=root,
-        capture=True,
-    )
-    if version != "3.10":
-        raise RuntimeError(
-            f"{python} is Python {version}; this native environment requires 3.10. "
-            "Use a separate checkout/environment; setup will not replace it."
-        )
-
-
 def require_clean_checkout(source: Path) -> None:
     dirty = run(
         "git",
@@ -115,9 +100,10 @@ def require_clean_checkout(source: Path) -> None:
         )
 
 
-def prepare_sdk(root: Path) -> Path:
-    source = root / ".venv" / "src" / f"manus-sdk-python-{SDK_REVISION[:12]}"
+def prepare_sdk(root: Path, prefix: Path) -> Path:
+    source = prefix / "src" / f"manus-sdk-python-{SDK_REVISION[:12]}"
     if not source.exists():
+        source.parent.mkdir(parents=True, exist_ok=True)
         run("git", "clone", "--no-checkout", SDK_REPOSITORY, source, cwd=root)
         run("git", "checkout", "--detach", SDK_REVISION, cwd=source)
     actual = run("git", "rev-parse", "HEAD", cwd=source, capture=True)
@@ -137,37 +123,64 @@ def prepare_sdk(root: Path) -> Path:
     return source
 
 
-def setup(root: Path, uv: str, python_version: str, *, mock: bool) -> None:
+def setup(root: Path, *, mock: bool, manus_sdk: Path | None = None) -> None:
+    conda_prefix = os.environ.get("CONDA_PREFIX")
+    prefix = Path(sys.prefix).resolve()
+    if not conda_prefix or Path(conda_prefix).resolve() != prefix:
+        raise RuntimeError("Activate the target Conda environment and run its Python.")
+    if sys.version_info[:2] != (3, 10):
+        raise RuntimeError("The active Conda environment must use Python 3.10.")
+    python = Path(sys.executable)
+    architecture = platform.machine()
+    if manus_sdk is not None and (mock or architecture != "aarch64"):
+        raise RuntimeError("--manus-sdk is only used for live Linux aarch64 setup.")
     if not mock:
-        if platform.system() != "Linux" or platform.machine() != "x86_64":
+        if platform.system() != "Linux" or architecture not in {"x86_64", "aarch64"}:
             raise RuntimeError(
-                "This local integrated setup is qualified for Linux x86_64 only."
+                "Integrated setup requires Linux x86_64 or aarch64."
             )
-        run("git", "lfs", "version", cwd=root)
-    python = root / ".venv/bin/python"
-    if not python.exists():
-        run(uv, "venv", "--python", python_version, root / ".venv", cwd=root)
-    require_python310(python, root)
+        if architecture == "aarch64":
+            if manus_sdk is None or not (manus_sdk / "setup.py").is_file():
+                raise RuntimeError(
+                    "Pass --manus-sdk /path/to/MANUS-SDK/Python "
+                    "(official MANUS 3.2 Linux package)."
+                )
+        else:
+            run("git", "lfs", "version", cwd=root)
     run(
-        uv,
+        python,
+        "-m",
         "pip",
         "install",
-        "--python",
-        python,
+        "--no-user",
         "-r",
         root / "requirements-dev.lock",
         "-e",
         root,
         cwd=root,
     )
-    if not mock:
-        source = prepare_sdk(root)
+    if manus_sdk is not None:
+        # The vendor wheel metadata omits the platform binaries. An editable
+        # install keeps the extracted ARM64 libraries in the SDK's search path.
         run(
-            uv,
+            python, "-m", "pip", "install", "--no-user", "cffi>=1.15,<3",
+            "-e", manus_sdk.resolve(), cwd=root,
+        )
+        run(
+            python,
+            "-c",
+            "from dexim.sharpa.teleop.manus_arm64 import ManusArm64; "
+            "sdk = ManusArm64(); assert callable(sdk.lib.CoreSdk_InitializeIntegrated)",
+            cwd=root,
+        )
+    elif not mock:
+        source = prepare_sdk(root, prefix)
+        run(
+            python,
+            "-m",
             "pip",
             "install",
-            "--python",
-            python,
+            "--no-user",
             "--config-setting",
             "cmake.define.MANUS_SDK_MODE=integrated",
             "--config-setting",
@@ -177,7 +190,7 @@ def setup(root: Path, uv: str, python_version: str, *, mock: bool) -> None:
             env=sdk_build_environment(),
         )
         require_installed_sdk(python, root)
-    run(uv, "pip", "check", "--python", python, cwd=root)
+    run(python, "-m", "pip", "check", cwd=root)
     run(
         python,
         "-c",
@@ -190,25 +203,17 @@ def setup(root: Path, uv: str, python_version: str, *, mock: bool) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--python", default="3.10.22", help="Python 3.10 interpreter or version"
-    )
-    parser.add_argument(
-        "--uv", help="Path to uv (otherwise discovered on PATH or in .venv)"
-    )
-    parser.add_argument(
         "--mock", action="store_true", help="Skip the native Manus SDK build"
+    )
+    parser.add_argument(
+        "--manus-sdk",
+        type=Path,
+        help="Official MANUS 3.2 Linux SDK Python directory (aarch64)",
     )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    # A locally installed Git LFS binary is sufficient; no global Git config.
-    os.environ["PATH"] = (
-        str(root / ".venv/bin") + os.pathsep + os.environ.get("PATH", "")
-    )
-    uv = args.uv or shutil.which("uv")
-    if uv is None:
-        parser.error("Install uv first or supply --uv /path/to/uv")
     try:
-        setup(root, str(Path(uv).resolve()), args.python, mock=args.mock)
+        setup(root, mock=args.mock, manus_sdk=args.manus_sdk)
     except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Setup failed: {exc}")
         return 1

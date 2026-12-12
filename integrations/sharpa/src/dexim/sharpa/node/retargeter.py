@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import multiprocessing as mp
+import platform
 import signal
 import sys
 import time
@@ -13,6 +14,29 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+
+def v4_native_libraries(root: Path) -> tuple[Path, Path]:
+    """Check the deployed binaries before importing the native optimizer."""
+    machine = platform.machine()
+    architectures = {62: "x86_64", 183: "aarch64"}
+    libraries = (
+        root / "include/hand_retargeting_optimizer.so",
+        root / "include/hand_kinematic_casadi.so",
+    )
+    for path in libraries:
+        with path.open("rb") as stream:
+            header = stream.read(64)
+        if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01":
+            raise ValueError(f"Expected a 64-bit Linux ELF library: {path}")
+        elf_machine = int.from_bytes(header[18:20], "little")
+        built_for = architectures.get(elf_machine, f"ELF machine {elf_machine}")
+        if built_for != machine:
+            raise ValueError(
+                f"{path.name} is built for {built_for}, but this host is {machine}. "
+                "Use a matching Sharpa V4 retargeting bundle for Python 3.10."
+            )
+    return libraries
 
 
 def _usable_solver_status(success: bool, return_status: str) -> bool:
@@ -78,8 +102,7 @@ class NativeSolver:
         root = Path(assets_dir).resolve()
         include = root / "include"
         required = [
-            include / "hand_retargeting_optimizer.so",
-            include / "hand_kinematic_casadi.so",
+            *v4_native_libraries(root),
             include / "VERSION.json",
             root / "urdf" / f"{side}_sharpa_wave" / f"{side}_sharpa_wave.urdf",
         ]

@@ -15,6 +15,41 @@ from dexim.sharpa.model import SharpaModel
 _SDK_LEASE = threading.Lock()
 
 
+class NativeSdkSession:
+    """Share one SDK manager across explicitly named hands."""
+
+    def __init__(self, sdk_root, serials):
+        self.sdk_root = Path(sdk_root).resolve()
+        self.serials = frozenset(serials)
+        self.manager_lock = threading.Lock()
+        self._active = set()
+        self._open = False
+
+    def __enter__(self):
+        if not _SDK_LEASE.acquire(blocking=False):
+            raise RuntimeError("another interface already owns the process SDK manager")
+        self._open = True
+        return self
+
+    def __exit__(self, *_):
+        with self.manager_lock:
+            self._open = False
+            if not self._active:
+                _SDK_LEASE.release()
+
+    def acquire(self, serial):
+        with self.manager_lock:
+            if not self._open or serial not in self.serials or serial in self._active:
+                raise RuntimeError(f"Wave SDK session cannot acquire {serial}")
+            self._active.add(serial)
+
+    def release(self, serial):
+        with self.manager_lock:
+            self._active.remove(serial)
+            if not self._open and not self._active:
+                _SDK_LEASE.release()
+
+
 def load_sdk(sdk_root: str):
     root = Path(sdk_root).resolve()
     if not (root / "VERSION").is_file():
@@ -51,15 +86,29 @@ def check_error(error) -> None:
 
 class NativeBackend:
     def __init__(
-        self, sdk_root: str, profile: dict, feedback_timeout_s: float = 0.2
+        self,
+        sdk_root: str,
+        profile: dict,
+        feedback_timeout_s: float = 0.2,
+        *,
+        sdk_session: NativeSdkSession | None = None,
     ) -> None:
-        self.sdk = load_sdk(sdk_root)
+        if sdk_session and Path(sdk_root).resolve() != sdk_session.sdk_root:
+            raise ValueError(
+                "all hands in a Wave SDK session must use the same SDK root"
+            )
+        self._sdk_session = sdk_session
+        self._manager_lock = (
+            sdk_session.manager_lock if sdk_session else threading.Lock()
+        )
+        with self._manager_lock:
+            self.sdk = load_sdk(sdk_root)
         self.profile = profile
         self.manager = None
         self.hand = None
         self.serial = None
         self.feedback_timeout_s = feedback_timeout_s
-        self._owns_sdk = False
+        self._leased_serial = None
         self._arm_origin = None
         self._offset_limits = {}
         if "max_target_offset" in profile or "max_feedback_offset" in profile:
@@ -82,12 +131,16 @@ class NativeBackend:
                 self._offset_limits[key] = model.to_sdk(values)
 
     def connect(self, serial: str, side: str, deadline: float) -> None:
-        if not _SDK_LEASE.acquire(blocking=False):
+        if self._sdk_session:
+            self._sdk_session.acquire(serial)
+        elif not _SDK_LEASE.acquire(blocking=False):
             raise RuntimeError("another interface already owns the process SDK manager")
-        self._owns_sdk = True
-        self.manager = self.sdk.SharpaWaveManager.get_instance()
+        self._leased_serial = serial
+        with self._manager_lock:
+            self.manager = self.sdk.SharpaWaveManager.get_instance()
         while True:
-            devices = list(self.manager.get_all_devices())
+            with self._manager_lock:
+                devices = list(self.manager.get_all_devices())
             matches = [info for info in devices if info.sn == serial]
             if len(matches) > 1:
                 raise RuntimeError("ambiguous serial in device discovery")
@@ -105,13 +158,16 @@ class NativeBackend:
             if time.monotonic() >= deadline:
                 raise TimeoutError("configured hand not discovered before deadline")
             time.sleep(min(0.01, max(0, deadline - time.monotonic())))
-        self.serial = serial
-        self.hand = self.manager.connect(serial)
+        with self._manager_lock:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Wave SDK connect deadline expired")
+            self.serial = serial
+            self.hand = self.manager.connect(serial)
         connected = self.hand.get_device_info()
         if connected.sn != serial or connected.hand_side != expected_side:
             raise RuntimeError("connected identity differs from discovered hand")
 
-    def arm(self) -> None:
+    def arm(self) -> np.ndarray:
         seeded = False
         try:
             if self._enabled():
@@ -151,6 +207,7 @@ class NativeBackend:
         except Exception:
             self.disarm()
             raise
+        return self._arm_origin.copy()
 
     def _enabled(self):
         error, value = self.hand.get_enable_state()
@@ -214,29 +271,49 @@ class NativeBackend:
         self._check_offset(q, "max_target_offset")
         check_error(self.hand.set_joint_position(q.tolist(), False))
 
-    def _check_offset(self, q, key):
-        if key in self._offset_limits:
-            if self._arm_origin is not None and (
-                np.shape(q) != (22,)
-                or not np.all(np.isfinite(q))
-                or np.any(np.abs(q - self._arm_origin) > self._offset_limits[key])
-            ):
-                raise RuntimeError(f"profile {key} envelope exceeded")
-            if key == "max_target_offset" and self._arm_origin is None:
+    def limit_target(self, q):
+        bounds = self._offset_bounds("max_target_offset")
+        return q if bounds is None else np.clip(q, *bounds)
+
+    def _offset_bounds(self, key):
+        if key not in self._offset_limits:
+            return None
+        if self._arm_origin is None:
+            if key == "max_target_offset":
                 raise RuntimeError("target envelope requires an armed pose seed")
+            return None
+        offset = self._offset_limits[key]
+        return self._arm_origin - offset, self._arm_origin + offset
+
+    def _check_offset(self, q, key):
+        bounds = self._offset_bounds(key)
+        if bounds is None:
+            return
+        lower, upper = bounds
+        if (
+            np.shape(q) != (22,)
+            or not np.all(np.isfinite(q))
+            or np.any(q < lower)
+            or np.any(q > upper)
+        ):
+            raise RuntimeError(f"profile {key} envelope exceeded")
 
     def disconnect(self) -> None:
         try:
             if self.manager is not None and self.serial is not None:
-                self.manager.disconnect(self.serial)
+                with self._manager_lock:
+                    self.manager.disconnect(self.serial)
         finally:
             self.hand = None
             self._arm_origin = None
             self.serial = None
             self.manager = None
-            if self._owns_sdk:
-                self._owns_sdk = False
-                _SDK_LEASE.release()
+            if self._leased_serial is not None:
+                if self._sdk_session:
+                    self._sdk_session.release(self._leased_serial)
+                else:
+                    _SDK_LEASE.release()
+                self._leased_serial = None
 
 
 class MockBackend:

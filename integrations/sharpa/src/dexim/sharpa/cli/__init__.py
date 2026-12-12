@@ -57,7 +57,7 @@ def show_config(path: str) -> None:
 @sharpa_group.command()
 @click.option("--config", "config_path", type=click.Path(exists=True, dir_okay=False))
 def check(config_path: str | None) -> None:
-    """Diagnose dependencies without loading SDK or optimizer binaries."""
+    """Diagnose host dependencies and retargeting assets without connecting hardware."""
     config = _load(config_path) if config_path else None
     modules = {}
     for name in (
@@ -77,6 +77,7 @@ def check(config_path: str | None) -> None:
         "native_assets_required_separately": True,
     }
     missing = []
+    retargeting_error = None
     if config is not None:
         report["mode"] = config.interface.mode
         if config.interface.mode == "hardware":
@@ -91,9 +92,25 @@ def check(config_path: str | None) -> None:
                     missing.append(key)
             report["external_assets"] = assets
             report["missing_external_assets"] = missing
+            if "optimizer_root" not in missing:
+                try:
+                    if config.sharpa.retargeting.backend == "vector":
+                        from dexim.sharpa.node.vector_solver import VectorSolver
+
+                        solver = VectorSolver(config.sharpa.side, assets["optimizer_root"])
+                        report["optimizer_asset_manifest"] = solver.asset_manifest
+                    else:
+                        from dexim.sharpa.node.retargeter import v4_native_libraries
+
+                        v4_native_libraries(Path(assets["optimizer_root"]))
+                except (ImportError, OSError, ValueError, RuntimeError, KeyError) as exc:
+                    retargeting_error = str(exc)
+                report["retargeting_error"] = retargeting_error
     click.echo(json.dumps(report, indent=2))
     if missing:
         raise click.ClickException("Missing external assets: " + ", ".join(missing))
+    if retargeting_error:
+        raise click.ClickException(retargeting_error)
 
 
 @sharpa_group.command()

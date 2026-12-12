@@ -466,17 +466,18 @@ For a G1-29 equipped with internally wired Dex1 grippers, use `--arm G1_29 --ee 
 
 ### Sharpa Wave with Manus
 
-The Dexim Sharpa source is bundled in this repository. Run setup once from the XR repository root to create its isolated Python 3.10 environment and install the integrated Manus USB binding. Prepare a site YAML for the qualified left Metagloves Pro and Wave pair. [Wave setup and site configuration](integrations/sharpa/README.md)
+The Dexim Sharpa source is bundled in this repository. Activate a separate Python 3.10 Conda environment and run setup from the XR repository root. Prepare a site YAML for the qualified left Metagloves Pro and Wave pair. [Wave setup and site configuration, including ARM64](integrations/sharpa/README.md)
 
 ```bash
-python3 integrations/sharpa/tools/setup_wave.py
+python integrations/sharpa/tools/setup_wave.py
 ```
 
 From the XR environment, run the usual command in `teleop/` with the Wave option and path to the site YAML.
 
 ```bash
 python teleop_hand_and_arm.py --arm G1_29 --ee sharpa_wave \
-  --wave-config /path/to/live-left.yaml
+  --wave-config /path/to/live-left.yaml \
+  --wave-python /path/to/wave/conda/env/bin/python
 ```
 
 With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked controller poses provide the wrist targets for arm IK, and the Manus finger skeleton drives Wave finger retargeting. Use `--input-mode hand` to switch the wrist targets to XR hand tracking while keeping Manus finger input. Press `r` after startup to enable tracking. The Wave node requires a fresh Manus frame after start. A Wave fault disarms the hand and ends the XR session. Press `q` or Ctrl-C to shut down Wave before arm homing. `--record` saves measured Wave positions and SDK-acknowledged targets on the configured side in canonical joint order.
@@ -484,8 +485,8 @@ With `--ee sharpa_wave`, XR defaults to controller tracking. The tracked control
 For a mock Wave, use `interface.mode: mock` and point `subscriber.address` at a publisher of compatible Dexim `HandState` messages. `--sim` accepts only a mock Wave configuration. The mock integration tests provide a synthetic publisher and run from the XR repository root.
 
 ```bash
-python3 integrations/sharpa/tools/setup_wave.py --mock
-integrations/sharpa/.venv/bin/python -m pytest -q tests/test_wave_session.py
+python integrations/sharpa/tools/setup_wave.py --mock
+python -m pytest -q tests/test_wave_session.py
 ```
 
 ## 3.5 🚀 Launch

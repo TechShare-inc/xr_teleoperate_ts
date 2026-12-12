@@ -15,7 +15,13 @@ from contextlib import ExitStack, suppress
 from multiprocessing.connection import Connection
 from pathlib import Path
 
-from wave_session import receive_message, send_message
+from wave_session import (
+    HEARTBEAT_TIMEOUT,
+    WaveSamples,
+    receive_message,
+    send_message,
+    wave_topics,
+)
 
 
 def run(connection, config):
@@ -35,14 +41,27 @@ def run(connection, config):
     runtime_dir = None
     node_ready = queue.Queue()
     failure = None
+    last_heartbeat = time.monotonic()
 
     def commands():
+        nonlocal last_heartbeat
         received = set()
         try:
             while connection.poll():
                 received.add(receive_message(connection)["command"])
-        except (EOFError, ConnectionResetError):
-            received.add("shutdown")
+        except (EOFError, OSError):
+            return {"shutdown"}
+        if "shutdown" in received:
+            return received
+        now = time.monotonic()
+        if now - last_heartbeat >= HEARTBEAT_TIMEOUT:
+            raise TimeoutError("XR heartbeat lost")
+        if "heartbeat" in received:
+            last_heartbeat = now
+            try:
+                send_message(connection, heartbeat=True)
+            except OSError:
+                return {"shutdown"}
         return received
 
     def wait_for(predicate, seconds, reason):
@@ -72,8 +91,11 @@ def run(connection, config):
         control, control_endpoint = local_socket(zmq.XPUB)
         status, status_endpoint = local_socket(zmq.PULL)
         output, config.data_endpoint = local_socket(zmq.SUB)
-        output.setsockopt(zmq.SUBSCRIBE, b"")
         config.bind_data = False
+        topics = wave_topics(config.node_id)
+        lifetimes = {"state": config.feedback_timeout_s, "action": config.input_timeout_s}
+        for name in topics:
+            output.subscribe(name)
 
         def control_node():
             try:
@@ -145,7 +167,7 @@ def run(connection, config):
             controller.start()
             subscribed = standby = ready = False
             started_at = None
-            samples = {}
+            samples = WaveSamples()
             ready_deadline = time.monotonic() + 20
             first_action_deadline = None
             while True:
@@ -195,26 +217,19 @@ def run(connection, config):
                     control.send_multipart([b"control", b"START"])
                 while output.poll(0):
                     message = unpack_data_message(output.recv_multipart())
-                    action = message["topic"].startswith("action/")
-                    data = message["data"]
-                    stamp = message["timestamp"] if action else data["stamp"]
-                    if action and started_at is None:
+                    kind = topics.get(message["topic"])
+                    if kind == "action" and started_at is None:
                         raise RuntimeError("Wave acknowledged a target before operator start")
-                    if started_at is not None and stamp >= started_at:
-                        lifetime = config.input_timeout_s if action else config.feedback_timeout_s
-                        samples["action" if action else "state"] = (
-                            stamp,
-                            stamp + lifetime,
-                            data["q"],
-                        )
+                    if kind is not None and started_at is not None:
+                        samples.update(kind, message, lifetimes[kind], since=started_at)
                 if (
                     first_action_deadline
-                    and "action" not in samples
+                    and "action" not in samples.latest
                     and time.monotonic() >= first_action_deadline
                 ):
                     raise RuntimeError("Wave did not acknowledge a target after start")
                 if "sample" in requested:
-                    send_message(connection, sample=samples)
+                    send_message(connection, sample=samples.latest)
                 time.sleep(0.005)
         except Exception as exc:  # noqa: BLE001 - report the fault before cleanup.
             failure = str(exc)
@@ -272,7 +287,7 @@ def run(connection, config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config")
-    parser.add_argument("--fd", required=True, type=int)
+    parser.add_argument("--fd", type=int, required=True)
     parser.add_argument("--mock-only", action="store_true")
     args = parser.parse_args()
     with Connection(args.fd) as connection:

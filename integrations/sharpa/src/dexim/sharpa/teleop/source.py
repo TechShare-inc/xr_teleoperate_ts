@@ -6,6 +6,8 @@ import ctypes
 import hashlib
 import json
 import math
+import os
+import platform
 import resource
 import signal
 import threading
@@ -49,8 +51,6 @@ def read_glove_calibration(glove):
 
 def publish_live_manus(messages, enabled, stop, ready, baseline_path, output, topic):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    from manus_sdk import ManusClient, _core
-
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     baseline = json.loads(Path(baseline_path).read_text())
     value = baseline["glove_id"]
@@ -60,66 +60,110 @@ def publish_live_manus(messages, enabled, stop, ready, baseline_path, output, to
         for n in baseline.get("node_info", [])
     ]
     expected_ids = {n[0] for n in expected} if expected else set(baseline["joint_ids"])
-    client = ManusClient(mode="integrated")
+    arm64 = platform.machine() == "aarch64"
+    sdk_family = "3.2" if arm64 else "3.1.1.post2"
+    remote_ip = os.environ.get("SHARPA_MANUS_CORE_IP")
+    client = None
     context = zmq.Context()
     publisher = context.socket(zmq.PUB)
     publisher.setsockopt(zmq.LINGER, 0)
     publisher.bind("tcp://127.0.0.1:*")
     messages.put({"endpoint": publisher.getsockopt_string(zmq.LAST_ENDPOINT)})
     lock = threading.Lock()
-    latest = [0, 0.0, 0.0]
+    latest = (0, 0.0, 0.0, None)
+    callback_error = None
+    first_frame = threading.Event()
     report = {
         "scope": "live read-only Manus SDK in separate process; no Sharpa access",
         "glove_id": hex(glove),
-        "mode": "integrated",
+        "mode": "integrated" if remote_ip is None else "remote",
+        "manus_sdk": sdk_family,
         "published_count": 0,
         "stale_callback_drops": 0,
         "samples": [],
     }
 
-    def on_frame(metadata):
+    def on_frame(stamp, arrival, nodes=None):
+        nonlocal latest
         with lock:
-            latest[0] += 1
-            latest[1:] = [time.time(), time.monotonic()]
+            latest = (latest[0] + 1, stamp, arrival, nodes)
+        first_frame.set()
+
+    def on_error(exc):
+        nonlocal callback_error
+        with lock:
+            callback_error = exc
+        first_frame.set()
 
     try:
-        client.initialize()
-        client.connect()
-        discovery_deadline = time.monotonic() + 15
-        while client.get_number_of_raw_skeletons() == 0:
-            if time.monotonic() >= discovery_deadline:
-                raise TimeoutError("glove did not produce a raw skeleton")
-            time.sleep(0.01)
-        report["glove_calibration_sha256"] = hashlib.sha256(
-            read_glove_calibration(glove)
-        ).hexdigest()
+        if remote_ip is not None:
+            report["manus_core_ip"] = remote_ip
+            if not arm64:
+                raise RuntimeError("remote MANUS Core requires the ARM64 3.2 adapter")
+        baseline_sdk = baseline.get("manus_sdk", "3.1.1.post2")
+        if "node_info" in baseline and baseline_sdk != sdk_family:
+            raise RuntimeError("MANUS SDK changed; recapture neutral alignment")
+        if arm64:
+            from dexim.sharpa.teleop.manus_arm64 import ManusArm64
+
+            client = ManusArm64()
+            client.start(glove, on_frame, on_error, remote_ip=remote_ip)
+            if not first_frame.wait(15):
+                raise TimeoutError("target glove did not produce a raw skeleton")
+            with lock:
+                if callback_error is not None:
+                    raise callback_error
+            calibration = client.calibration(glove)
+        else:
+            from manus_sdk import ManusClient, _core
+
+            client = ManusClient(mode="integrated")
+            client.initialize()
+            client.connect()
+            discovery_deadline = time.monotonic() + 15
+            while client.get_number_of_raw_skeletons() == 0:
+                if time.monotonic() >= discovery_deadline:
+                    raise TimeoutError("glove did not produce a raw skeleton")
+                time.sleep(0.01)
+            calibration = read_glove_calibration(glove)
+        report["glove_calibration_sha256"] = hashlib.sha256(calibration).hexdigest()
         expected_calibration = baseline.get("manus_calibration_sha256")
         if (
             expected_calibration
             and expected_calibration != report["glove_calibration_sha256"]
         ):
             raise RuntimeError("glove calibration changed; recapture neutral alignment")
-        client.on_raw_skeleton_stream(on_frame)
+        if not arm64:
+            client.on_raw_skeleton_stream(
+                lambda _: on_frame(time.time(), time.monotonic())
+            )
         processed = -1
         startup_deadline = time.monotonic() + 20
         while not stop.is_set():
             with lock:
-                sequence, stamp, arrival = latest.copy()
+                if callback_error is not None:
+                    raise callback_error
+                sequence, stamp, arrival, nodes = latest
+            if not ready.is_set() and time.monotonic() > startup_deadline:
+                raise TimeoutError("live target glove did not produce skeletons")
             if sequence == processed or sequence == 0:
-                if not ready.is_set() and time.monotonic() > startup_deadline:
-                    raise TimeoutError("live target glove did not produce skeletons")
                 time.sleep(0.002)
                 continue
             processed = sequence
             if time.monotonic() - arrival > 0.15:
                 report["stale_callback_drops"] += 1
                 continue
-            for i in range(client.get_number_of_raw_skeletons()):
-                if client.get_raw_skeleton_info(i).gloveId != glove:
-                    continue
-                nodes = client.get_raw_skeleton_data(i)
-                if not ready.is_set():
-                    info = _core.get_raw_skeleton_node_info(glove)
+            if not arm64:
+                for i in range(client.get_number_of_raw_skeletons()):
+                    if client.get_raw_skeleton_info(i).gloveId == glove:
+                        nodes = client.get_raw_skeleton_data(i)
+                        break
+            if nodes is None:
+                continue
+            if not ready.is_set():
+                if arm64:
+                    observed = client.node_info(glove)
+                else:
                     observed = [
                         (
                             n.nodeId,
@@ -128,71 +172,58 @@ def publish_live_manus(messages, enabled, stop, ready, baseline_path, output, to
                             str(n.fingerJointType),
                             str(n.side),
                         )
-                        for n in info
+                        for n in _core.get_raw_skeleton_node_info(glove)
                     ]
-                    if (expected and observed != expected) or {
-                        n[0] for n in observed
-                    } != expected_ids:
-                        raise RuntimeError("live glove anatomical metadata changed")
-                    report["anatomical_metadata_verified"] = True
-                    report["node_info"] = [
-                        dict(
-                            zip(
-                                (
-                                    "nodeId",
-                                    "parentId",
-                                    "chainType",
-                                    "fingerJointType",
-                                    "side",
-                                ),
-                                n,
-                            )
-                        )
-                        for n in observed
-                    ]
-                joints = [
-                    SkeletonJoint(
-                        id=n.id,
-                        position=(
-                            n.transform.position.x,
-                            n.transform.position.y,
-                            n.transform.position.z,
-                        ),
-                        rotation=(
-                            n.transform.rotation.w,
-                            n.transform.rotation.x,
-                            n.transform.rotation.y,
-                            n.transform.rotation.z,
-                        ),
-                        scale=(1.0, 1.0, 1.0),
-                    )
-                    for n in nodes
-                ]
-                if len(joints) != 25 or {j.id for j in joints} != expected_ids:
-                    raise RuntimeError("live glove joint IDs changed")
-                if any(
-                    not all(math.isfinite(v) for v in j.position + j.rotation)
-                    or sum(v * v for v in j.rotation) == 0
-                    for j in joints
-                ):
-                    raise RuntimeError("invalid live glove pose")
-                ready.set()
-                if enabled.is_set():
-                    state = HandState(glove, "left", stamp, joints)
-                    publisher.send_multipart(
-                        pack_data_message(topic, stamp, [state.to_dict()])
-                    )
-                    report["published_count"] += 1
-                    report["samples"].append(state.to_dict())
-                    if len(report["samples"]) > 100:
-                        del report["samples"][0]
-                break
+                if (expected and observed != expected) or {
+                    n[0] for n in observed
+                } != expected_ids:
+                    raise RuntimeError("live glove anatomical metadata changed")
+                report["anatomical_metadata_verified"] = True
+                fields = ("nodeId", "parentId", "chainType", "fingerJointType", "side")
+                report["node_info"] = [dict(zip(fields, n)) for n in observed]
+            joints = [
+                SkeletonJoint(
+                    id=n.id,
+                    position=(
+                        n.transform.position.x,
+                        n.transform.position.y,
+                        n.transform.position.z,
+                    ),
+                    rotation=(
+                        n.transform.rotation.w,
+                        n.transform.rotation.x,
+                        n.transform.rotation.y,
+                        n.transform.rotation.z,
+                    ),
+                    scale=(1.0, 1.0, 1.0),
+                )
+                for n in nodes
+            ]
+            if len(joints) != 25 or {j.id for j in joints} != expected_ids:
+                raise RuntimeError("live glove joint IDs changed")
+            if any(
+                not all(math.isfinite(v) for v in j.position + j.rotation)
+                or sum(v * v for v in j.rotation) == 0
+                for j in joints
+            ):
+                raise RuntimeError("invalid live glove pose")
+            ready.set()
+            if enabled.is_set():
+                state = HandState(glove, "left", stamp, joints)
+                publisher.send_multipart(
+                    pack_data_message(topic, stamp, [state.to_dict()])
+                )
+                report["published_count"] += 1
+                report["samples"].append(state.to_dict())
+                if len(report["samples"]) > 100:
+                    del report["samples"][0]
         report["raw_callback_count"] = latest[0]
     except Exception as exc:
         report["error"] = str(exc)
     finally:
         try:
-            client.shutdown()
+            if client is not None:
+                client.shutdown()
         except Exception as exc:
             report["shutdown_error"] = str(exc)
         publisher.close()

@@ -70,6 +70,9 @@ def _profile_model(profile, serial: str, side: str):
         value = profile.get(key, default)
         if type(value) not in (int, float) or not np.isfinite(value) or value <= 0:
             raise ValueError(f"profile {key} must be finite and positive")
+    tolerance = profile.get("feedback_limit_tolerance_rad", 0.0)
+    if type(tolerance) not in (int, float) or not np.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("profile feedback_limit_tolerance_rad must be finite and nonnegative")
     model = SharpaModel(
         side,
         tuple(profile["joint_names"]),
@@ -116,6 +119,7 @@ class SharpaInterface:
         feedback_timeout_s: float = 0.2,
         stop_timeout_s: float = 0.2,
         backend_factory: Callable | None = None,
+        sdk_session=None,
     ) -> None:
         for value in (command_timeout_s, feedback_timeout_s, stop_timeout_s):
             if type(value) not in (int, float) or not np.isfinite(value) or value <= 0:
@@ -126,6 +130,8 @@ class SharpaInterface:
         self.serial = serial
         self._profile = profile
         self._hardware = backend_factory is None
+        self._limit_target_offset = self._hardware and "max_target_offset" in (profile or {})
+        self._feedback_limit_tolerance_rad = 0.0
         if backend_factory is None:
             if sdk_root is None or profile is None:
                 raise ValueError("hardware requires external SDK root and profile")
@@ -139,9 +145,14 @@ class SharpaInterface:
                 or qualified.sdk_names != model.sdk_names
             ):
                 raise ValueError("hardware model must match qualified profile exactly")
+            self._feedback_limit_tolerance_rad = profile.get("feedback_limit_tolerance_rad", 0.0)
 
             def backend_factory():
-                return NativeBackend(sdk_root, profile, feedback_timeout_s)
+                if sdk_session is None:
+                    return NativeBackend(sdk_root, profile, feedback_timeout_s)
+                return NativeBackend(
+                    sdk_root, profile, feedback_timeout_s, sdk_session=sdk_session,
+                )
 
         self._factory = backend_factory
         self.command_timeout_s = command_timeout_s
@@ -200,20 +211,22 @@ class SharpaInterface:
         req.result, req.error = result, error
         req.done.set()
 
-    def _invalidate(self) -> None:
+    def _invalidate(self, fault: str | None = None) -> None:
         self._armed = False
         self._generation += 1
         self._accepted = None
         self._limited_at = None
         self._target_deadline = None
         if self._target is not None:
-            self._finish(self._target, error=RuntimeError("target superseded by stop"))
+            self._finish(
+                self._target, error=RuntimeError(fault or "target superseded by stop")
+            )
             self._target = None
 
     def _latch(self, reason: str) -> None:
         with self._condition:
             self._fault = reason
-            self._invalidate()
+            self._invalidate(reason)
             if not self._stop_pending and self._connected:
                 self._stop_pending = True
                 self._controls.appendleft(
@@ -331,7 +344,19 @@ class SharpaInterface:
         q_sdk, token = sample[:2]
         stamp = sample[2] if len(sample) == 3 else time.time()
         now = time.monotonic()
-        q = self.model.validate(self.model.from_sdk(q_sdk))
+        q = self.model.from_sdk(q_sdk)
+        # Before arming, enforce the nominal bounds on the measured seed.
+        # While tracking, allow the motor feedback to briefly overshoot a target.
+        tolerance = self._feedback_limit_tolerance_rad if self._armed else 0.0
+        excess = np.maximum(self.model.lower - q, q - self.model.upper)
+        index = int(np.argmax(excess))
+        if excess[index] > tolerance:
+            raise ValueError(
+                f"joint position exceeds configured model limits: feedback for "
+                f"{self.model.names[index]} was {q[index]:.4f} rad "
+                f"(bounds {self.model.lower[index]:.4f} to {self.model.upper[index]:.4f} rad, "
+                f"feedback tolerance {tolerance:.4f} rad)"
+            )
         if token != self._sample_token or self._state is None:
             self._sample_token, self._sample_at = token, now
             self._state = JointState(q, np.full(22, np.nan), np.full(22, np.nan), stamp)
@@ -433,14 +458,19 @@ class SharpaInterface:
                 if self._fault:
                     raise RuntimeError("fault prevents arm")
             self.stop_acknowledged = False
-            self._backend.arm()
+            sdk_seed = self._backend.arm()
+            armed_q = (
+                self.model.validate(self.model.from_sdk(sdk_seed))
+                if self._limit_target_offset
+                else seed.q.copy()
+            )
             with self._condition:
                 if req.value != self._generation or self._stop_pending:
                     raise CommandDiscarded("arm completion superseded by stop")
                 if req.cancelled or time.monotonic() >= req.deadline:
                     raise TimeoutError("arm completed after deadline")
                 self._generation = req.generation
-                self._accepted = seed.q.copy()
+                self._accepted = armed_q
                 self._limited_at = time.monotonic()
                 self._target_deadline = self._limited_at + self.command_timeout_s
                 self._armed = True
@@ -461,9 +491,13 @@ class SharpaInterface:
                 now = time.monotonic()
                 step = self.model.max_velocity * max(0, now - self._limited_at)
                 q = np.clip(req.value, self._accepted - step, self._accepted + step)
+                sdk_q = self.model.to_sdk(q)
+                if self._limit_target_offset:
+                    sdk_q = self._backend.limit_target(sdk_q)
+                    q = self.model.from_sdk(sdk_q)
                 self._timings["limit"] = time.perf_counter() - limit_started
             write_started = time.perf_counter()
-            self._backend.write(self.model.to_sdk(q))
+            self._backend.write(sdk_q)
             with self._condition:
                 self._timings["sdk_write"] = time.perf_counter() - write_started
                 if time.monotonic() >= req.deadline or req.cancelled:

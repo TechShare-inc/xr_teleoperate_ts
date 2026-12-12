@@ -1,5 +1,6 @@
 import time
 import argparse
+import math
 from multiprocessing import Value, Array, Lock
 import threading
 import logging_mp
@@ -74,12 +75,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     # basic control parameters
     parser.add_argument('--frequency', type = float, default = 30.0, help = 'control and record \'s frequency')
-    parser.add_argument('--input-mode', choices=['hand', 'controller'], help='Select XR pose tracking (default: controller for sharpa_wave, hand otherwise)')
+    parser.add_argument('--input-mode', choices=['hand', 'controller'], help='Select XR pose tracking (default: controller for Sharpa, hand otherwise)')
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
-    parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
+    parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave', 'sharpa'], help='Select end effector controller')
     parser.add_argument('--wave-config', help='Dexim Sharpa site configuration for --ee sharpa_wave')
-    parser.add_argument('--wave-python', help='Override the Python executable for the bundled Sharpa environment')
+    parser.add_argument('--wave-python', help='Python executable for the local Wave environment')
+    parser.add_argument('--sharpa-sdk-root', default='/opt/sharpa-wave-sdk', help='Local Sharpa Wave SDK path')
+    parser.add_argument('--sharpa-side', choices=['left', 'right', 'both'], default='both', help='Hands to drive with --ee sharpa')
+    parser.add_argument('--wave-endpoint', help='Left Wave telemetry endpoint published by the Host PC')
+    parser.add_argument('--wave-node-id', default='sharpa', help='Left Wave node ID')
+    parser.add_argument('--wave-right-endpoint', help='Right Wave telemetry endpoint published by the Host PC')
+    parser.add_argument('--wave-right-node-id', default='sharpa-right', help='Right Wave node ID')
+    parser.add_argument('--wave-max-sample-age', type=float, default=0.3,
+                        help='Maximum age in seconds of Wave telemetry recorded from the host')
     # network parameters
     parser.add_argument('--img-server-ip', type=str, default='192.168.123.164', help='IP address of image server, used by teleimager and televuer')
     parser.add_argument('--network-interface', type=str, default=None, help='Network interface for dds communication, e.g., eth0, wlan0. If None, use default interface.')
@@ -98,20 +107,41 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
     if args.input_mode is None:
-        args.input_mode = "controller" if args.ee == "sharpa_wave" else "hand"
+        args.input_mode = "controller" if args.ee in ("sharpa_wave", "sharpa") else "hand"
     logger_mp.debug(f"args: {args}")
 
     if args.ee == "dex1_internal" and args.motion:
         parser.error("--ee dex1_internal does not currently support --motion.")
-    if args.ee == "sharpa_wave":
+    wave_endpoints = {
+        side: (endpoint, node_id)
+        for side, endpoint, node_id in (
+            ("left", args.wave_endpoint, args.wave_node_id),
+            ("right", args.wave_right_endpoint, args.wave_right_node_id),
+        )
+        if endpoint is not None
+    }
+    if wave_endpoints:
+        if args.ee != "sharpa_wave" or not args.record:
+            parser.error("Wave telemetry endpoints require --ee sharpa_wave and --record.")
+        if any(not endpoint.startswith("tcp://") or not node_id
+               for endpoint, node_id in wave_endpoints.values()):
+            parser.error("Wave recording requires a TCP endpoint and a nonempty node ID.")
+        if len(set(wave_endpoints.values())) != len(wave_endpoints):
+            parser.error("Left and right Wave streams must identify different publishers.")
+        if args.wave_config or args.wave_python:
+            parser.error("Wave telemetry endpoints cannot be combined with local Wave configuration.")
+        if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
+            parser.error("--wave-max-sample-age must be finite and positive.")
+    elif args.ee == "sharpa_wave":
         if not args.wave_config:
             parser.error("--ee sharpa_wave requires --wave-config.")
-        if args.wave_python is None:
-            args.wave_python = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
-            if not os.path.isfile(args.wave_python):
-                parser.error("Set up Wave with python3 integrations/sharpa/tools/setup_wave.py from the repository root, or provide --wave-python.")
+        if not args.wave_python:
+            parser.error("--ee sharpa_wave requires --wave-python from the Wave Conda environment.")
+    elif args.ee == "sharpa" and args.wave_config:
+        parser.error("--ee sharpa uses the local Sharpa profiles.")
 
     wave = None
+    wave_telemetry = {}
     exit_status = 0
     try:
         # setup dds communication domains id
@@ -199,9 +229,24 @@ if __name__ == '__main__':
             arm_ctrl = R1_A7_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
 
         # end-effector
-        if args.ee == "sharpa_wave":
-            from teleop.robot_control.wave_session import WaveSession
-            wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
+        if args.ee == "sharpa":
+            from teleop.robot_control.wave_session import SharpaXRSession
+
+            wave_venv = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
+            wave_python = args.wave_python or (
+                wave_venv if os.path.isfile(wave_venv) else sys.executable
+            )
+            sides = ("left", "right") if args.sharpa_side == "both" else (args.sharpa_side,)
+            wave = SharpaXRSession(
+                wave_python, args.sharpa_sdk_root, sides, args.input_mode, simulation=args.sim
+            )
+        elif args.ee == "sharpa_wave":
+            from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
+            if wave_endpoints:
+                for side, (endpoint, node_id) in wave_endpoints.items():
+                    wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
+            else:
+                wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
         elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
@@ -290,6 +335,8 @@ if __name__ == '__main__':
             if wave is not None:
                 wave.check()
                 READY = wave.side is not None
+            for reader in wave_telemetry.values():
+                reader.recording_positions()
             if START and READY:
                 break
             time.sleep(0.033)
@@ -300,6 +347,8 @@ if __name__ == '__main__':
 
         if wave is not None and START and not STOP:
             wave.start()
+            if args.ee == "sharpa":
+                wave.take_xr_event(tv_wrapper.tvuer.motion_data_ready_shared)
         if not STOP:
             logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
 
@@ -326,10 +375,36 @@ if __name__ == '__main__':
                     right_wrist_img = img_client.get_right_wrist_frame()
 
             # record mode
+            if args.ee == "sharpa" and args.record:
+                host_wave_positions = wave.recording_by_side()
+            else:
+                host_wave_positions = {
+                    side: reader.recording_positions() for side, reader in wave_telemetry.items()
+                }
+            missing_wave = []
+            if host_wave_positions and (RECORD_RUNNING or RECORD_TOGGLE):
+                missing_wave = [
+                    f"{side} {name}"
+                    for side, sample in host_wave_positions.items()
+                    for name, positions in zip(
+                        ("measured joint positions", "accepted targets"), sample,
+                    )
+                    if not positions
+                ]
+                if RECORD_RUNNING and missing_wave:
+                    reason = f"Stale or missing Wave telemetry: {', '.join(missing_wave)}"
+                    RECORD_RUNNING = False
+                    RECORD_TOGGLE = False
+                    recorder.save_episode(incomplete_reason=reason)
+                    logger_mp.error(f"Wave episode saved as incomplete. {reason}")
             if args.record and RECORD_TOGGLE:
                 RECORD_TOGGLE = False
                 if not RECORD_RUNNING:
-                    if recorder.create_episode():
+                    if missing_wave:
+                        logger_mp.warning(
+                            f"Recording requires fresh Wave telemetry for {', '.join(missing_wave)}."
+                        )
+                    elif recorder.create_episode():
                         RECORD_RUNNING = True
                     else:
                         logger_mp.error("Failed to create episode. Recording not started.")
@@ -340,8 +415,12 @@ if __name__ == '__main__':
                         publish_reset_category(1, reset_pose_publisher)
 
             # get xr's tele data
+            if args.ee == "sharpa":
+                xr_stamp = wave.take_xr_event(tv_wrapper.tvuer.motion_data_ready_shared)
             tele_data = tv_wrapper.get_tele_data()
-            if args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
+            if args.ee == "sharpa":
+                wave.update(tele_data, xr_stamp)
+            elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
                 with left_hand_pos_array.get_lock():
                     left_hand_pos_array[:] = tele_data.left_hand_pos.flatten()
                 with right_hand_pos_array.get_lock():
@@ -368,7 +447,9 @@ if __name__ == '__main__':
             else:
                 pass
             with xr_motion_data_ready.get_lock():
-                xr_motion_data_ready.value = tele_data.motion_data_ready
+                xr_motion_data_ready.value = (
+                    wave.xr_seen if args.ee == "sharpa" else tele_data.motion_data_ready
+                )
             
             # high level control
             if args.input_mode == "controller" and args.motion:
@@ -399,7 +480,11 @@ if __name__ == '__main__':
             if args.record:
                 READY = recorder.is_ready() # now ready to (2) enter RECORD_RUNNING state
                 # dex hand or gripper
-                if wave is not None:
+                if wave_telemetry or args.ee == "sharpa":
+                    left_ee_state, left_hand_action = host_wave_positions.get("left", ([], []))
+                    right_ee_state, right_hand_action = host_wave_positions.get("right", ([], []))
+                    current_body_state, current_body_action = [], []
+                elif wave is not None:
                     wave_state, wave_action = wave.recording_positions() if RECORD_RUNNING else ([], [])
                     left_ee_state, left_hand_action = (wave_state, wave_action) if wave.side == "left" else ([], [])
                     right_ee_state, right_hand_action = (wave_state, wave_action) if wave.side == "right" else ([], [])
@@ -544,6 +629,15 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
+                    if args.ee == "sharpa":
+                        wave_stamps = {side: sample.stamps for side, sample in wave.hand_samples.items()}
+                    else:
+                        wave_sources = {wave.side: wave} if wave is not None else wave_telemetry
+                        wave_stamps = {side: source.recording_stamps for side, source in wave_sources.items()}
+                    for side, stamps in wave_stamps.items():
+                        wave_key = f"{side}_ee"
+                        states[wave_key]["stamp"] = stamps.get("state")
+                        actions[wave_key]["stamp"] = stamps.get("action")
                     if args.sim:
                         sim_state = sim_state_subscriber.read_data()            
                         recorder.add_item(colors=colors, depths=depths, states=states, actions=actions, sim_state=sim_state)
@@ -561,19 +655,25 @@ if __name__ == '__main__':
     except Exception:
         import traceback
         logger_mp.error(traceback.format_exc())
-        if args.ee == "sharpa_wave":
+        if args.ee in ("sharpa_wave", "sharpa"):
             exit_status = 1
     finally:
+        for reader in wave_telemetry.values():
+            reader.close()
+        # Automatic homing requires a confirmed stop of a configured Wave.
+        wave_shutdown_confirmed = wave is None and not wave_telemetry
         if wave is not None:
             try:
                 wave.close()
+                wave_shutdown_confirmed = True
             except Exception as exc:
-                logger_mp.error(f"Failed to shut down Wave: {exc}")
+                logger_mp.error(f"Arm homing skipped because Wave shutdown failed ({exc})")
                 exit_status = 1
-        try:
-            arm_ctrl.ctrl_dual_arm_go_home()
-        except Exception as e:
-            logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
+        if wave_shutdown_confirmed:
+            try:
+                arm_ctrl.ctrl_dual_arm_go_home()
+            except Exception as e:
+                logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
         
         try:
             if args.ipc:

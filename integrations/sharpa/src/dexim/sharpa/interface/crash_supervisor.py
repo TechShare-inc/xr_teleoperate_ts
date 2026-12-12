@@ -13,19 +13,30 @@ import json
 import os
 import select
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from dexim.sharpa.interface.backend import NativeBackend, check_error
+from dexim.sharpa.interface.backend import NativeBackend, NativeSdkSession, check_error
 
 
 def _pidfd_open(pid):
     if hasattr(os, "pidfd_open"):
         return os.pidfd_open(pid)
-    # Some Python 3.10 builds omit the wrapper despite host libc/kernel support.
-    function = ctypes.CDLL(None, use_errno=True).pidfd_open
-    function.argtypes = [ctypes.c_int, ctypes.c_uint]
-    function.restype = ctypes.c_int
-    descriptor = function(pid, 0)
+    libc = ctypes.CDLL(None, use_errno=True)
+    function = getattr(libc, "pidfd_open", None)
+    if function is None:
+        # Older glibc can lack the wrapper even when Linux supports pidfds.
+        platform = os.uname()
+        if platform.sysname != "Linux" or platform.machine not in ("x86_64", "aarch64"):
+            raise RuntimeError("pidfd_open is unavailable on this platform")
+        syscall = libc.syscall
+        syscall.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_uint]
+        syscall.restype = ctypes.c_long
+        descriptor = syscall(434, pid, 0)  # __NR_pidfd_open on these Linux ABIs
+    else:
+        function.argtypes = [ctypes.c_int, ctypes.c_uint]
+        function.restype = ctypes.c_int
+        descriptor = function(pid, 0)
     if descriptor < 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
@@ -77,32 +88,66 @@ def recover_disabled(backend_factory, serial, side, *, timeout_s=5.0):
         backend.disconnect()
 
 
+def recover_hands(sdk_root, devices):
+    def recover(device, session=None):
+        serial, side, firmware = device
+        return recover_disabled(
+            lambda: NativeBackend(
+                sdk_root,
+                {"firmware": firmware, "stop_sequence": ["disable"]},
+                sdk_session=session,
+            ),
+            serial,
+            side,
+        )
+
+    if len(devices) == 1:
+        return recover(devices[0])
+    results = {}
+    with NativeSdkSession(sdk_root, [device[0] for device in devices]) as session:
+        with ThreadPoolExecutor(max_workers=len(devices)) as pool:
+            pending = {
+                device[0]: pool.submit(recover, device, session) for device in devices
+            }
+            for serial, future in pending.items():
+                try:
+                    results[serial] = future.result()
+                except Exception as exc:
+                    results[serial] = {"disabled_readback": False, "error": str(exc)}
+    return {
+        "hands": results,
+        "disabled_readback": all(
+            result["disabled_readback"] for result in results.values()
+        ),
+        "restart_attempted": False,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--side", choices=("left", "right"), required=True)
     parser.add_argument("--firmware", required=True)
+    parser.add_argument("--peer", nargs=3, metavar=("SERIAL", "SIDE", "FIRMWARE"))
     parser.add_argument("--sdk-root", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--ready-file", type=Path)
     args = parser.parse_args()
+    devices = [(args.serial, args.side, args.firmware)]
+    if args.peer:
+        if args.peer[0] == args.serial or {args.side, args.peer[1]} != {
+            "left",
+            "right",
+        }:
+            parser.error("peer must be a distinct Wave on the opposite side")
+        devices.append(tuple(args.peer))
     report = {"controller_pid": args.pid, "qualified": False}
     try:
         report.update(
             supervise_exit(
                 args.pid,
-                lambda: recover_disabled(
-                    lambda: NativeBackend(
-                        args.sdk_root,
-                        {
-                            "firmware": args.firmware,
-                            "stop_sequence": ["disable"],
-                        },
-                    ),
-                    args.serial,
-                    args.side,
-                ),
+                lambda: recover_hands(args.sdk_root, devices),
                 ready=(lambda: args.ready_file.write_text("ready\n"))
                 if args.ready_file
                 else None,

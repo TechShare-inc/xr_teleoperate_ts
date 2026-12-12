@@ -350,19 +350,23 @@ class SharpaControlNode(PubSubDeviceNode):
                 self.rejected_count += 1
                 self.last_rejection = {
                     "reason": result.rejection_reason,
+                    "solver_status": result.return_status,
                     "bound_violation_rad": getattr(result, "bound_violation_rad", 0.0),
                 }
                 if (
-                    result.rejection_reason == "result violates model position limits"
+                    result.rejection_reason in (
+                        "native optimizer reported failure",
+                        "solver did not converge",
+                        "result violates model position limits",
+                    )
                     and result.generation == self.generation
                     and result.side == self.config.sharpa.side
                     and result.glove_id == self.config.sharpa.get_glove_id()
                     and tuple(result.joint_names) == tuple(self.interface.model.names)
                     and self._clock() < result.deadline
                 ):
-                    # Discard this finite, infeasible numerical candidate. Never
-                    # resend/renew an old target; a valid fresh solve must arrive
-                    # before the existing result/owner watchdog deadline.
+                    # Skip failed numerical solves without writing a target.
+                    # A fresh valid solve must arrive within the existing deadline.
                     if self._result_due_at is None:
                         self._result_due_at = min(
                             result.deadline,
