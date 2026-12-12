@@ -532,7 +532,7 @@ After each reboot run `./ts_teleop doctor thor` before launching cameras. It cal
 
 The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates, camera device paths, local addresses, the camera configuration port and the relay's registered Host PC. `WAIT` denotes runtime checks and does not fail installation. A registered host can still be initializing. Wait for Wave ready on the Host PC.
 
-Before starting XR, use `./ts_teleop camera --check` to verify capture without running the robot. If Argus is stuck, see [manual camera recovery](QUICKSTART.md#recover-a-stalled-head-camera). Only `./ts_teleop camera recover` requests a daemon restart.
+With camera services stopped, use `./ts_teleop camera --check` to verify capture without running the robot. If Argus is stuck, see [manual camera recovery](QUICKSTART.md#recover-a-stalled-head-camera). Only `./ts_teleop camera recover` requests a daemon restart.
 
 Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
 
@@ -574,12 +574,12 @@ Use one terminal on each machine. **Clear the workspace before launching Thor. X
 
 | Machine | Command | Purpose |
 |---|---|---|
-| Thor | `./ts_teleop thor --record --task-name demo` | Start cameras and relay, then run interactive XR. Only the relay uses sudo. |
+| Thor | `./ts_teleop thor --record --task-name demo` | Start or reuse cameras, start the relay and run interactive XR. Only the relay uses sudo. |
 | Host PC | `./ts_teleop wave` | Start manually when Thor reports the relay is listening. Wait for Wave standby. |
 
-The Thor launcher forwards options to XR. Omit `--record` for tracking alone. **H** keeps all services running between takes. **Q** lets XR finish shutdown, then stops cameras and relay. This disconnects Wave, so repeat both commands for the next session. Find `camera.log` and `relay.log` in the printed session directory under `.local/teleop/runs/`.
+The Thor launcher forwards options to XR. Omit `--record` for tracking alone. **H** keeps all services running between takes. **Q** closes XR and stops the relay, disconnecting Wave. **Cameras keep streaming.** Repeat both commands to reuse the camera service. Run `./ts_teleop camera stop` in the same checkout after your last session. Camera logs stay in the original session directory under `.local/teleop/runs/`. The launcher prints that path on reuse.
 
-For debugging or switching between XR and replay, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record` in separate Thor terminals. Start Wave manually after the relay starts. These standalone services stay up when XR exits. Stop them before using `./ts_teleop thor`.
+For debugging or switching between XR and replay, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record` in separate Thor terminals. Start Wave manually after the relay starts. These standalone services stay up when XR exits. Stop the standalone relay before using `./ts_teleop thor` with remote Wave. Thor can reuse a standalone camera service. Stop it with Ctrl+C in its own terminal.
 
 For the H2 remote Wave demo, use the [Thor keyboard controls](QUICKSTART.md#thor-keyboard-controls). **Space** starts or pauses tracking. **R** toggles recording. **H** returns to standby and **Q** exits XR. Both save an active recording and wait for Wave standby confirmation before returning the arms home. A lost session or unconfirmed stop skips this return. See [replay controls](QUICKSTART.md#replay-an-episode-on-thor) for playback and automatic return.
 

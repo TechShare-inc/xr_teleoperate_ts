@@ -14,12 +14,15 @@ HARNESS = """
 import os, sys, fcntl, termios
 from pathlib import Path
 from tools import thor_session as session
-fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+if not os.getenv("STOP_CAMERA"):
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 session.os.geteuid = lambda: 1000
 session.SITE = Path.cwd()
 session.LAUNCHER = Path.cwd() / "launcher"
 session.camera_online = lambda: Path("camera.ready").exists()
 session.relay_host = lambda: b"waiting" if Path("relay.ready").exists() else None
+if os.getenv("STOP_CAMERA"):
+    sys.exit(session.main(["--stop-camera"]))
 args = ["--record", "--task-name", "test demo"]
 if os.getenv("FAIL") == "direct":
     args.append("--ee=sharpa")
@@ -42,6 +45,7 @@ if name == "relay":
         print("relay lost")
         sys.exit(4)
     assert sys.stdin.read() == ""
+    Path("relay.ready").unlink()
 elif name == "camera":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     Path("camera.ready").touch()
@@ -54,6 +58,7 @@ elif name == "camera":
             time.sleep(.02)
         sys.exit(3)
     finally:
+        Path("camera.ready").unlink()
         event("stopped")
 else:
     expected = ["--record", "--task-name", "test demo"]
@@ -79,7 +84,7 @@ event("stopped")
 
 
 @pytest.mark.parametrize(
-    "action", ["direct", "q", "ctrl-c", "crash", "startup", "conflict", "term", "relay", "xr"]
+    "action", ["direct", "external", "q", "ctrl-c", "crash", "startup", "conflict", "term", "relay", "xr"]
 )
 def test_session(tmp_path, action):
     for name, code in [
@@ -98,54 +103,85 @@ def test_session(tmp_path, action):
     events.touch()
     if action == "conflict":
         (tmp_path / "relay.ready").touch()
-    master, slave = pty.openpty()
-    process = subprocess.Popen(
-        ["/usr/bin/python3", "-c", HARNESS],
-        cwd=tmp_path,
-        stdin=slave,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env={"PATH": str(tmp_path), "PYTHONPATH": str(ROOT), "FAIL": action},
-    )
+    if action == "external":
+        (tmp_path / "camera.ready").touch()
+        (tmp_path / "camera.pid").write_text(f"{os.getpid()} stale-run")
+
+    def stop():
+        return subprocess.run(
+            ["/usr/bin/python3", "-c", HARNESS], cwd=tmp_path, capture_output=True,
+            text=True, timeout=5, env={"PYTHONPATH": str(ROOT), "STOP_CAMERA": "1"},
+        )
+
+    def start():
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            ["/usr/bin/python3", "-c", HARNESS], cwd=tmp_path, stdin=slave,
+            start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, env={"PATH": str(tmp_path), "PYTHONPATH": str(ROOT), "FAIL": action},
+        )
+        return master, slave, process
+
+    master, slave, process = start()
     try:
         if action not in ("startup", "conflict"):
             deadline = time.monotonic() + 5
             while "xr ready" not in events.read_text() and process.poll() is None:
                 assert time.monotonic() < deadline
                 time.sleep(0.02)
+            if action == "direct":
+                assert "Thor session active" in stop().stderr
             if action in ("crash", "relay"):
                 (tmp_path / "crash").touch()
             elif action == "term":
                 process.terminate()
             elif action != "xr":
-                os.write(master, b" r?hq" if action in ("q", "direct") else b"\x03")
+                os.write(master, b" r?hq" if action in ("q", "direct", "external") else b"\x03")
         output = process.communicate(timeout=5)[0]
         history = events.read_text()
+        if action == "external":
+            assert "Reusing external" in output
+            assert "camera starting" not in history
+            assert "started elsewhere" in stop().stderr
+            assert (tmp_path / "camera.ready").exists()
+            return
+        if action not in ("crash", "startup", "conflict"):
+            assert "camera stopped" not in history
+            assert (tmp_path / "camera.pid").exists()
         if action == "direct":
             assert process.returncode == 0, output
             assert "relay" not in history and "Host PC" not in output
-            assert history.index("xr stopped") < history.index("camera stopped")
+            os.close(master)
+            os.close(slave)
+            master, slave, process = start()
+            deadline = time.monotonic() + 5
+            while events.read_text().count("xr ready") < 2:
+                assert time.monotonic() < deadline and process.poll() is None
+                time.sleep(.02)
+            os.write(master, b"q")
+            assert "Reusing cameras" in process.communicate(timeout=5)[0]
+            assert process.returncode == 0
+            assert events.read_text().count("camera starting") == 1
+            assert stop().returncode == 0
+            assert events.read_text().count("camera stopped") == 1
+            assert "No managed camera" in stop().stdout
             return
         if action == "conflict":
             assert not history and "already running" in output
             return
         if action == "relay":
             assert process.returncode != 0 and "relay lost" in output
-            assert history.index("xr interrupted") < history.index("camera stopped")
+            assert "xr interrupted" in history
             return
         assert "relay stopped" in history, (history, output)
         if action == "xr":
-            assert process.returncode == 5 and "camera stopped" in history
+            assert process.returncode == 5
             return
         if action == "startup":
             assert "xr" not in history
             assert "wrist unavailable" in output and "camera.log" in output
             return
         assert history.index("xr stopped") < history.index("relay stopped")
-        if action != "crash":
-            assert history.index("xr stopped") < history.index("camera stopped")
         if action == "q":
             assert process.returncode == 0, output
             assert all(f"xr {bytes([key])!r}" in history for key in b" r?hq")
@@ -156,5 +192,7 @@ def test_session(tmp_path, action):
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        if (tmp_path / "camera.pid").exists():
+            stop()
         os.close(master)
         os.close(slave)

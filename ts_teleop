@@ -31,6 +31,7 @@ Usage: ./ts_teleop COMMAND
   relay                  On Thor, wait for a Host PC and configure routing. Use sudo.
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start TeleImager on Thor. --check tests capture then exits.
+  camera stop            Stop cameras kept running by thor after XR exits.
   camera recover         Check for camera users, restart Argus and test capture.
   xr [--host IP] [--record] [XR OPTIONS]
                          Move H2 arms to standby on launch. Press Space to track.
@@ -249,6 +250,10 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
     camera)
         shift
         cd -- "$repo_dir"
+        if [[ "${1:-}" == stop ]]; then
+            (( $# == 1 )) || fail "Usage: ./ts_teleop camera stop"
+            exec /usr/bin/python3 -m tools.thor_session --stop-camera
+        fi
         if [[ "${1:-}" == recover ]]; then
             (( $# == 1 )) || fail "Usage: ./ts_teleop camera recover"
             exec /usr/bin/python3 -m tools.camera_recover

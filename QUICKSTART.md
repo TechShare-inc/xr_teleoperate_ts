@@ -87,6 +87,12 @@ For low-level testing only, `--debug` requires the operator to have already sele
 
 On Jetson the camera process uses the available CPU cores by default. For camera troubleshooting run `./ts_teleop camera` separately. A GStreamer timeout reports the affected camera and wrist warmup progress. Use `./ts_teleop camera --affinity` to test the previous CPU 0–2 setting.
 
+### Keep cameras running between sessions
+
+**Cameras continue streaming after Q.** Run the same `./ts_teleop thor` command again to reuse them. For remote MANUS, restart Wave on the Host PC when the new relay is listening. Direct XR needs only the Thor command.
+
+When finished, exit XR with **Q**, then run `./ts_teleop camera stop` from the same checkout. Do this before changing camera settings, testing capture or recovering Argus. A camera started manually with `./ts_teleop camera` stays under its original terminal’s control. Stop it there with Ctrl+C.
+
 ### Recover a stalled head camera
 
 Stop XR and camera applications first. Check with other operators because restarting Argus affects every camera client on Thor. Run these commands as your normal user.
@@ -105,14 +111,14 @@ For remote MANUS, update both machines and restart the Host PC Wave service befo
 | **Space** | Start tracking. Press again to save any active episode and hold the arm pose and hand targets. Press again to resume following live input. |
 | **R** | While tracking with `--record`, start an episode or stop and save it. Tracking continues. |
 | **H** | Save any active episode, disable the hands and return the arms home. XR stays open. Press **Space** to start again. |
-| **Q** | Save any active episode, return to standby and close XR. In a managed session Thor then stops the cameras and relay, disconnecting the Host PC service. |
+| **Q** | Save any active episode, return to standby and close XR. Thor stops its relay and disconnects the Host PC service. Cameras keep streaming. |
 | **?** | Show controls, tracking state and recording status. |
 
 On startup and resume, XR waits for a new headset motion event and blends the held pose toward live targets. The default is one second. Append `--blend-seconds 2` to the Thor XR command for a slower transition. Joint velocity limits can extend it. Wait for **Tracking active** before pressing **R**. **H** and **Q** remain available during synchronization. During homing, **Q** exits after the return completes.
 
 Pause keeps the motors enabled. Match your pose to the robot before resuming. **H** and **Q** can move the arms and release a grasp. The arms return home only after both hands confirm standby. A lost session or unconfirmed stop skips the return.
 
-Wait for the saved frame count and file path before starting another episode. Episodes are under `teleop/utils/data/demo/` on Thor. Use **H** between runs to keep the session open. Use **Q** for normal shutdown. Ctrl+C interrupts XR and can skip homing. To restart after **Q**, repeat both launch commands. Camera and relay logs are in the session directory printed under `.local/teleop/runs/thor-*/`.
+Wait for the saved frame count and file path before starting another episode. Episodes are under `teleop/utils/data/demo/` on Thor. Use **H** between runs to keep the session open. Use **Q** for normal shutdown. Ctrl+C interrupts XR and can skip homing. The launcher prints the session directory under `.local/teleop/runs/thor-*/`. A reused camera keeps its original log, whose path is printed at startup.
 
 For separate services, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record --task-name demo` in individual Thor terminals. Start Wave on the Host PC once the relay listens. In this mode **Q** closes only XR. Stop Wave, camera and relay with Ctrl+C when finished. IPC clients retain their existing start, recording toggle and stop commands.
 
