@@ -2,7 +2,7 @@
 
 For the evaluated dual-hand demo, start with the [H2-Plus quick start](../../README.md#h2-plus-dual-hand-quick-start). The instructions below cover custom installations.
 
-The Python package under `src/` is based on `TechShare`’s `ts-dexim-sharpa` commit `6972eaa16610f62489b7f4db61adfc6f5a5e589d`. XR launches the bundled package in a separate Python 3.10 environment to keep the Wave and XR NumPy and Pinocchio versions isolated.
+The Python package under `src/` is based on `TechShare`’s `ts-dexim-sharpa` commit `6972eaa16610f62489b7f4db61adfc6f5a5e589d`. The Host PC runs this package independently in Python 3.10. Thor runs XR and can record Wave telemetry without installing the vendor SDKs.
 
 Activate a dedicated Python 3.10 virtual environment or Conda environment and run setup from the XR repository root. Setup needs access to the pinned Dexim Core and CLI Common Git dependencies.
 
@@ -64,5 +64,5 @@ For software-only verification, use the bundled mock runner and XR integration t
 python integrations/sharpa/tools/setup_wave.py --mock
 python integrations/sharpa/tools/mock_session.py \
   --config integrations/sharpa/examples/mock.yaml --output /tmp/xr-wave-mock.json
-python -m pytest -q tests/test_wave*.py
+python -m pytest -q tests/test_wave*.py tests/test_episode_writer.py
 ```

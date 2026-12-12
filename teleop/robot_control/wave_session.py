@@ -1,27 +1,7 @@
-"""Local Wave lifecycle and read-only telemetry for an independent Wave host."""
+"""Read-only telemetry for an independent Wave host."""
 
-import json
 import math
-import os
-import signal
-import socket
-import subprocess
 import time
-from contextlib import suppress
-from multiprocessing.connection import Connection
-from pathlib import Path
-
-
-def send_message(connection, **message):
-    connection.send_bytes(json.dumps(message, allow_nan=False).encode())
-
-
-def receive_message(connection):
-    return json.loads(connection.recv_bytes(8192))
-
-
-HEARTBEAT_INTERVAL = 0.2
-HEARTBEAT_TIMEOUT = 2.0
 
 
 def wave_topics(node_id):
@@ -36,15 +16,13 @@ class WaveSamples:
         self.latest = {}
         self.stamps = {}
 
-    def update(self, kind, message, lifetime, *, since=None, until=None):
+    def update(self, kind, message, lifetime, *, until):
         data = message["data"]
         stamp = data["stamp"] if kind == "state" else message["timestamp"]
         q = data["q"]
         if not math.isfinite(stamp) or len(q) != 22 or not all(map(math.isfinite, q)):
             return
-        if since is not None and stamp < since:
-            return
-        if until is not None and stamp > until:
+        if stamp > until:
             return
         if kind not in self.latest or stamp > self.latest[kind][0]:
             self.latest[kind] = (stamp, stamp + lifetime, q)
@@ -58,102 +36,6 @@ class WaveSamples:
                 positions[kind] = q
                 self.stamps[kind] = stamp
         return positions.get("state", []), positions.get("action", [])
-
-
-class WaveSession:
-    def __init__(self, python, config, *, simulation=False):
-        command = [python, str(Path(__file__).with_name("wave_service.py")), str(config)]
-        if simulation:
-            command.append("--mock-only")
-        parent, child = socket.socketpair()
-        with parent, child:
-            self.process = subprocess.Popen(
-                [*command, "--fd", str(child.fileno())],
-                pass_fds=(child.fileno(),),
-                start_new_session=True,
-            )
-            self.connection = Connection(parent.detach())
-        self.side = None
-        self.closed = False
-        self.started = False
-        self.pending_sample = False
-        self.samples = WaveSamples()
-        self.next_heartbeat = 0.0
-
-    def _send_heartbeat(self, now):
-        if now >= self.next_heartbeat:
-            send_message(self.connection, command="heartbeat")
-            self.next_heartbeat = now + HEARTBEAT_INTERVAL
-
-    def check(self):
-        try:
-            while self.connection.poll():
-                message = receive_message(self.connection)
-                if "error" in message:
-                    raise RuntimeError(f"Wave: {message['error']}")
-                if "ready" in message:
-                    self.side = message["ready"]
-                if "sample" in message:
-                    self.samples.latest = message["sample"]
-                    self.pending_sample = False
-            self._send_heartbeat(time.monotonic())
-        except (EOFError, OSError) as exc:
-            raise RuntimeError("Wave service closed unexpectedly") from exc
-        if self.process.poll() is not None:
-            raise RuntimeError(f"Wave service exited ({self.process.returncode})")
-
-    def start(self):
-        if self.side is None or self.started:
-            raise RuntimeError("Wave must be ready and can only be started once")
-        send_message(self.connection, command="start")
-        self.started = True
-
-    def recording_positions(self):
-        if not self.pending_sample:
-            send_message(self.connection, command="sample")
-            self.pending_sample = True
-        return self.samples.positions()
-
-    @property
-    def recording_stamps(self):
-        return self.samples.stamps
-
-    def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        try:
-            if self.process.poll() is None:
-                try:
-                    send_message(self.connection, command="shutdown")
-                except OSError:
-                    pass
-            deadline = time.monotonic() + 15
-            result = {}
-            while time.monotonic() < deadline:
-                try:
-                    if not self.connection.poll(0.1):
-                        continue
-                    result = receive_message(self.connection)
-                except (EOFError, OSError):
-                    break
-                if "closed" in result:
-                    break
-            self.process.wait(timeout=max(0, deadline - time.monotonic()))
-            if not result.get("closed"):
-                self._kill_workers()
-                raise RuntimeError("Wave shutdown was not confirmed. See Wave service logs.")
-        except subprocess.TimeoutExpired as exc:
-            self._kill_workers()
-            self.process.wait(timeout=2)
-            raise RuntimeError("Wave shutdown timed out. See Wave service logs.") from exc
-        finally:
-            self.connection.close()
-
-    def _kill_workers(self):
-        # The independent crash supervisor has its own process group.
-        with suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGKILL)
 
 
 class WaveTelemetry:

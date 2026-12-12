@@ -226,8 +226,6 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 |   `--display-mode`    |  Choose XR display mode (how to view the robot perspective)  | `immersive` (immersive)`ego` (pass-through + small first-person window)`pass-through` (pass-through only) |    `immersive`    |
 |        `--arm`        |      Select the robot arm type (see 0. 📖 Introduction)       | `G1_29` `G1_23` `H1_2` `H1` `H2` `R1_A5` `R1_A7` |      `G1_29`      |
 |        `--ee`         | Select the end-effector type of the arm (see 0. 📖 Introduction) | `dex1` `dex1_internal` `dex3` `inspire_ftp` `inspire_dfx` `brainco` `sharpa_wave` |       None        |
-| `--wave-python` | Python executable in the Wave Conda environment | Required when XR runs the local Wave service | None |
-| `--wave-config` | Dexim Sharpa site YAML | Required when XR runs the local Wave service | None |
 | `--wave-endpoint` | Subscribe to telemetry from a separately operated Wave host | TCP endpoint with `--ee sharpa_wave --record` | None |
 | `--wave-node-id` | Match the left node ID in the Wave host's YAML | Node ID | `sharpa` |
 | `--wave-right-endpoint` | Subscribe to right Wave telemetry | TCP endpoint with `--ee sharpa_wave --record` | None |
@@ -501,7 +499,16 @@ The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, 
 
 Run the relay command printed by `network` on the H2-Plus and leave it running. Then run **`./wave.sh host` on the Host PC**. Both hands start moving automatically once ready. Ctrl-C there stops both. After Wi-Fi reconnects, repeat the network step and restart the relay if the Host PC address changed.
 
-**Optional recording on Thor** requires `pyzmq` and `msgpack` in the XR environment and synchronized clocks. Run `./wave.sh tunnel USER@HOST_PC` in one terminal and `./wave.sh record` in another. Press `r` for wrist tracking, `s` to toggle recording and `q` to exit XR. Wave control continues independently on the Host PC.
+**On Thor**, activate the XR environment. Choose one command from the repository root.
+
+```bash
+./wave.sh xr                                  # XR arm control only
+./wave.sh xr --record --host USER@HOST_PC     # XR arm control with optional recording
+```
+
+Both commands initialize the H2 arm controller. Press `r` to start wrist tracking, `s` to start or save an episode when recording is enabled, and `q` to exit XR. The Host PC continues driving the fingers until stopped there. XR skips automatic arm homing because the hands can still be moving.
+
+Recording needs `pyzmq` and `msgpack` in the XR environment and synchronized clocks on Thor and the Host PC. Replace `USER@HOST_PC` with the SSH destination. The launcher forwards both telemetry ports and closes its tunnel when XR exits. For a pre-existing tunnel or directly reachable endpoints, omit `--host`. The previous `./wave.sh record` command remains an alias for `./wave.sh xr --record`.
 
 See [network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) or [custom host settings](#two-wave-hands-on-the-host-pc).
 
@@ -548,33 +555,24 @@ Run each command from the repository root on the machine shown.
 
 | Machine | Command | When to run |
 | --- | --- | --- |
-| Host PC | `./integrations/sharpa/tools/wave.sh network` | When using the H2-Plus subnets, add the two temporary routes and print the current Host PC address. |
-| H2-Plus | `sudo ./integrations/sharpa/tools/wave.sh relay HOST_PC_IP --configure` | Use the printed Host PC address. Leave the relay running while controlling the hands. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
-| Host PC | `./integrations/sharpa/tools/wave.sh check` | Optional site YAML validation with the motors idle. |
-| Host PC | `./integrations/sharpa/tools/wave.sh host` | Starts motion when both gloves and Waves are ready. Press Ctrl-C to stop both. Add `30` to stop after 30 seconds of tracking. |
-| Thor | `./integrations/sharpa/tools/wave.sh tunnel USER@HOST_PC` | Use a separate terminal and leave it open for loopback publishers. |
-| Thor | `./integrations/sharpa/tools/wave.sh record` | Run in the XR Python environment. Press `r` for XR wrist tracking, `s` to toggle recording, and `q` to exit. |
+| Host PC | `./wave.sh network` | When using the H2-Plus subnets, add the two temporary routes and print the current Host PC address. |
+| H2-Plus | `sudo ./wave.sh relay HOST_PC_IP --configure` | Use the printed Host PC address. Leave the relay running while controlling the hands. [Network setup and rollback](integrations/sharpa/H2-plus-wave-network.md) |
+| Host PC | `./wave.sh check` | Optional site YAML validation with the motors idle. |
+| Host PC | `./wave.sh host` | Starts motion when both gloves and Waves are ready. Press Ctrl-C to stop both. Add `30` to stop after 30 seconds of tracking. |
+| Thor | `./wave.sh xr` or `./wave.sh xr --record --host USER@HOST_PC` | Start XR with or without recording. |
 
-The Host PC controls and publishes independently of Thor. A fault on either side stops both Waves. The launcher prints the report path under `.local/teleop/runs/`. Thor records in `states.left_ee`, `states.right_ee`, `actions.left_ee`, and `actions.right_ee`. Recording requires fresh samples from both hands. With two gloves, unchanged SDK poses do not refresh either hand's input deadline.
+A fault on either hand stops both Waves on the Host PC. The launcher prints the report path under `.local/teleop/runs/`. Unchanged SDK poses do not refresh either hand's input deadline. For custom telemetry ports, set `WAVE_LEFT_ENDPOINT` and `WAVE_RIGHT_ENDPOINT` on Thor and omit `--host`. The managed tunnel uses the default ports.
 
-#### Local Wave service
+#### Episode data on Thor
 
-Set up the Wave Conda environment on the XR host. From the XR environment, run the launcher in `teleop/` with the site YAML and the Wave environment's Python. [Local Wave setup, including ARM64](integrations/sharpa/README.md)
+The launcher writes episodes under `teleop/utils/data/<task-name>/episode_NNNN/` by default. Pass `--task-dir` and `--task-name` to change the destination. Relative paths start in `teleop/`.
 
-```bash
-python teleop_hand_and_arm.py --arm G1_29 --ee sharpa_wave \
-  --wave-config /path/to/live-left.yaml \
-  --wave-python /path/to/wave/conda/env/bin/python
-```
+- Each frame in `data.json` includes a Thor Unix `timestamp` in seconds near the arm state read. `camera_timestamps` preserves available camera timestamps by color key.
+- `states.left_ee` and `states.right_ee` contain measured joint positions. The matching `actions` contain Wave SDK-accepted targets. Each has its own Host PC Unix `stamp`. Arm actions are IK targets before velocity limiting.
+- `info` includes the episode start time, configured recording frequency, H2 and Wave joint names, units, input mode and expected Sharpa V4 retargeter.
+- Thor uses the latest available samples without interpolation. `wave_sync.max_age_s` reports the largest age of any hand sample relative to its frame. `max_spread_s` reports the largest difference between hand sample timestamps within one frame.
 
-Press `r` after startup to enable tracking. The Wave node waits for a fresh MANUS frame before it can move. A Wave fault disarms the hand, and loss of the XR heartbeat shuts down the local Wave service. Press `q` or Ctrl-C to exit. XR homes the arms once Wave shutdown is confirmed. `--record` saves measured Wave positions and SDK-acknowledged targets on the configured side in canonical joint order.
-
-For a mock Wave, use `interface.mode: mock` and point `subscriber.address` at a publisher of compatible Dexim `HandState` messages. `--sim` accepts only a mock Wave configuration. The mock integration tests provide a synthetic publisher and run from the XR repository root.
-
-```bash
-python integrations/sharpa/tools/setup_wave.py --mock
-python -m pytest -q tests/test_wave_session.py
-```
+Recording needs fresh measurements and targets for both configured hands. The default maximum age is 0.3 seconds. If telemetry expires or the writer falls behind, recording stops and arm tracking continues. Press `s` after recovery to begin another episode. Missing images from enabled cameras leave their slots empty. Check `incomplete_reason` before using an episode. A persistent disk failure can prevent the file from being finalized.
 
 ## 3.5 🚀 Launch
 

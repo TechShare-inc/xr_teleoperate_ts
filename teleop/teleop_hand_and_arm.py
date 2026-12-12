@@ -18,7 +18,6 @@ from televuer import TeleVuerWrapper
 from teleop.robot_control.robot_arm import G1_29_ArmController, G1_29_Arm_Internal_Dex1_Controller, G1_23_ArmController, H1_2_ArmController, H1_ArmController, H2_ArmController, R1_A5_ArmController, R1_A7_ArmController
 from teleop.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK, H1_2_ArmIK, H1_ArmIK, H2_ArmIK, R1_A5_ArmIK, R1_A7_ArmIK
 from teleimager.image_client import ImageClient
-from teleop.utils.episode_writer import EpisodeWriter
 from teleop.utils.ipc import IPC_Server
 from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper
 from sshkeyboard import listen_keyboard, stop_listening
@@ -71,6 +70,35 @@ def get_state() -> dict:
         "RECORD_RUNNING": RECORD_RUNNING,
     }
 
+def recording_images(camera_config, head, left, right):
+    """Keep color indices stable even when a camera misses a frame."""
+    binocular = camera_config["head_camera"]["binocular"]
+    colors, timestamps, missing = {}, {}, []
+    for camera, frame, index in (
+        ("head_camera", head, 0),
+        ("left_wrist_camera", left, 2 if binocular else 1),
+        ("right_wrist_camera", right, 3 if binocular else 2),
+    ):
+        if not camera_config[camera]["enable_zmq"]:
+            continue
+        if frame is None or frame.bgr is None or not frame.bgr.size:
+            missing.append(camera)
+            continue
+        image = frame.bgr
+        if camera == "head_camera" and binocular:
+            half = image.shape[1] // 2
+            views = (image[:, :half], image[:, half:])
+        else:
+            views = (image,)
+        stamp = getattr(frame, "timestamp", None)
+        for offset, view in enumerate(views):
+            key = f"color_{index + offset}"
+            colors[key] = view
+            if isinstance(stamp, (float, int)) and math.isfinite(stamp):
+                timestamps[key] = float(stamp)
+    return colors, timestamps, missing
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     # basic control parameters
@@ -79,8 +107,6 @@ if __name__ == '__main__':
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
-    parser.add_argument('--wave-config', help='Dexim Sharpa site configuration for --ee sharpa_wave')
-    parser.add_argument('--wave-python', help='Python executable for the local Wave environment')
     parser.add_argument('--wave-endpoint', help='Left Wave telemetry endpoint published by the Host PC')
     parser.add_argument('--wave-node-id', default='sharpa', help='Left Wave node ID')
     parser.add_argument('--wave-right-endpoint', help='Right Wave telemetry endpoint published by the Host PC')
@@ -126,17 +152,12 @@ if __name__ == '__main__':
             parser.error("Wave recording requires a TCP endpoint and a nonempty node ID.")
         if len(set(wave_endpoints.values())) != len(wave_endpoints):
             parser.error("Left and right Wave streams must identify different publishers.")
-        if args.wave_config or args.wave_python:
-            parser.error("Wave telemetry endpoints cannot be combined with local Wave configuration.")
         if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
             parser.error("--wave-max-sample-age must be finite and positive.")
-    elif args.ee == "sharpa_wave":
-        if not args.wave_config:
-            parser.error("--ee sharpa_wave requires --wave-config.")
-        if not args.wave_python:
-            parser.error("--ee sharpa_wave requires --wave-python from the Wave Conda environment.")
+    elif args.ee == "sharpa_wave" and args.record:
+        parser.error("Wave recording requires --wave-endpoint or --wave-right-endpoint.")
 
-    wave = None
+    recorder = None
     wave_telemetry = {}
     exit_status = 0
     try:
@@ -225,13 +246,10 @@ if __name__ == '__main__':
             arm_ctrl = R1_A7_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
 
         # end-effector
-        if args.ee == "sharpa_wave":
-            from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
-            if wave_endpoints:
-                for side, (endpoint, node_id) in wave_endpoints.items():
-                    wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
-            else:
-                wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
+        if wave_endpoints:
+            from teleop.robot_control.wave_session import WaveTelemetry
+            for side, (endpoint, node_id) in wave_endpoints.items():
+                wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
         elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
@@ -300,12 +318,19 @@ if __name__ == '__main__':
 
         # record + headless / non-headless mode
         if args.record:
+            from teleop.utils.episode_writer import EpisodeWriter
+
+            metadata = None
+            if wave_endpoints:
+                from teleop.utils.wave_recording import wave_metadata
+                metadata = wave_metadata(args)
             recorder = EpisodeWriter(task_dir = os.path.join(args.task_dir, args.task_name),
                                      task_goal = args.task_goal,
                                      task_desc = args.task_desc,
                                      task_steps = args.task_steps,
                                      frequency = args.frequency, 
-                                     rerun_log = not args.headless)
+                                     rerun_log = not args.headless,
+                                     metadata = metadata)
 
         logger_mp.info("----------------------------------------------------------------")
         logger_mp.info("🟢  Press [r] to start syncing the robot with your movements.")
@@ -315,23 +340,18 @@ if __name__ == '__main__':
             logger_mp.info("🔵  Recording is DISABLED (run with --record to enable).")
         logger_mp.info("🔴  Press [q] to stop and exit the program.")
         logger_mp.info("⚠️  IMPORTANT: Please keep your distance and stay safe.")
-        READY = wave is None
+        READY = True
         while not STOP:
-            if wave is not None:
-                wave.check()
-                READY = wave.side is not None
             for reader in wave_telemetry.values():
                 reader.recording_positions()
-            if START and READY:
+            if START:
                 break
             time.sleep(0.033)
             if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
                 head_img = img_client.get_head_frame()
-                if head_img.bgr is not None:
+                if head_img is not None and head_img.bgr is not None:
                     tv_wrapper.render_to_xr(head_img.bgr)
 
-        if wave is not None and START and not STOP:
-            wave.start()
         if not STOP:
             logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
 
@@ -341,14 +361,12 @@ if __name__ == '__main__':
 
         # main loop. robot start to follow VR user's motion
         while not STOP:
-            if wave is not None:
-                wave.check()
             start_time = time.time()
             # get image
             if camera_config['head_camera']['enable_zmq']:
                 if args.record or xr_need_local_img:
                     head_img = img_client.get_head_frame()
-                if xr_need_local_img and head_img.bgr is not None:
+                if xr_need_local_img and head_img is not None and head_img.bgr is not None:
                     tv_wrapper.render_to_xr(head_img.bgr)
             if camera_config['left_wrist_camera']['enable_zmq']:
                 if args.record:
@@ -361,6 +379,11 @@ if __name__ == '__main__':
             host_wave_positions = {
                 side: reader.recording_positions() for side, reader in wave_telemetry.items()
             }
+            if RECORD_RUNNING and recorder.error:
+                RECORD_RUNNING = RECORD_TOGGLE = False
+                recorder.save_episode(incomplete_reason=recorder.incomplete_reason or recorder.error)
+                logger_mp.error(f"Recording stopped: {recorder.error}")
+                exit_status = 1
             missing_wave = []
             if host_wave_positions and (RECORD_RUNNING or RECORD_TOGGLE):
                 missing_wave = [
@@ -375,7 +398,7 @@ if __name__ == '__main__':
                     reason = f"Stale or missing Wave telemetry: {', '.join(missing_wave)}"
                     RECORD_RUNNING = False
                     RECORD_TOGGLE = False
-                    recorder.save_episode(incomplete_reason=reason)
+                    recorder.save_episode(incomplete_reason=recorder.incomplete_reason or reason)
                     logger_mp.error(f"Wave episode saved as incomplete. {reason}")
             if args.record and RECORD_TOGGLE:
                 RECORD_TOGGLE = False
@@ -384,10 +407,16 @@ if __name__ == '__main__':
                         logger_mp.warning(
                             f"Recording requires fresh Wave telemetry for {', '.join(missing_wave)}."
                         )
-                    elif recorder.create_episode():
-                        RECORD_RUNNING = True
                     else:
-                        logger_mp.error("Failed to create episode. Recording not started.")
+                        try:
+                            RECORD_RUNNING = recorder.create_episode()
+                        except Exception as exc:
+                            logger_mp.error(f"Cannot start recording: {exc}")
+                            exit_status = 1
+                        if not RECORD_RUNNING:
+                            logger_mp.error("Failed to create episode. Recording not started.")
+                            if recorder.error:
+                                exit_status = 1
                 else:
                     RECORD_RUNNING = False
                     recorder.save_episode()
@@ -440,6 +469,7 @@ if __name__ == '__main__':
                                   -tele_data.right_ctrl_thumbstickValue[0]* 0.3)
 
             # get current robot state data.
+            frame_timestamp = time.time()
             current_lr_arm_q  = arm_ctrl.get_current_dual_arm_q()
             current_lr_arm_dq = arm_ctrl.get_current_dual_arm_dq()
 
@@ -457,11 +487,6 @@ if __name__ == '__main__':
                 if wave_telemetry:
                     left_ee_state, left_hand_action = host_wave_positions.get("left", ([], []))
                     right_ee_state, right_hand_action = host_wave_positions.get("right", ([], []))
-                    current_body_state, current_body_action = [], []
-                elif wave is not None:
-                    wave_state, wave_action = wave.recording_positions() if RECORD_RUNNING else ([], [])
-                    left_ee_state, left_hand_action = (wave_state, wave_action) if wave.side == "left" else ([], [])
-                    right_ee_state, right_hand_action = (wave_state, wave_action) if wave.side == "right" else ([], [])
                     current_body_state, current_body_action = [], []
                 elif args.ee == "dex3" and args.input_mode == "hand":
                     with dual_hand_data_lock:
@@ -520,39 +545,12 @@ if __name__ == '__main__':
                 left_arm_state,  right_arm_state  = current_lr_arm_q[:half], current_lr_arm_q[half:]
                 left_arm_action, right_arm_action = sol_q[:half], sol_q[half:]
                 if RECORD_RUNNING:
-                    colors = {}
-                    depths = {}
-                    if camera_config['head_camera']['binocular']:
-                        if head_img is not None:
-                            colors[f"color_{0}"] = head_img.bgr[:, :camera_config['head_camera']['image_shape'][1]//2]
-                            colors[f"color_{1}"] = head_img.bgr[:, camera_config['head_camera']['image_shape'][1]//2:]
-                        else:
-                            logger_mp.warning("Head image is None!")
-                        if camera_config['left_wrist_camera']['enable_zmq']:
-                            if left_wrist_img is not None:
-                                colors[f"color_{2}"] = left_wrist_img.bgr
-                            else:
-                                logger_mp.warning("Left wrist image is None!")
-                        if camera_config['right_wrist_camera']['enable_zmq']:
-                            if right_wrist_img is not None:
-                                colors[f"color_{3}"] = right_wrist_img.bgr
-                            else:
-                                logger_mp.warning("Right wrist image is None!")
-                    else:
-                        if head_img is not None:
-                            colors[f"color_{0}"] = head_img.bgr
-                        else:
-                            logger_mp.warning("Head image is None!")
-                        if camera_config['left_wrist_camera']['enable_zmq']:
-                            if left_wrist_img is not None:
-                                colors[f"color_{1}"] = left_wrist_img.bgr
-                            else:
-                                logger_mp.warning("Left wrist image is None!")
-                        if camera_config['right_wrist_camera']['enable_zmq']:
-                            if right_wrist_img is not None:
-                                colors[f"color_{2}"] = right_wrist_img.bgr
-                            else:
-                                logger_mp.warning("Right wrist image is None!")
+                    colors, camera_timestamps, missing = recording_images(
+                        camera_config, head_img, left_wrist_img, right_wrist_img
+                    )
+                    if missing and not recorder.incomplete_reason:
+                        recorder.incomplete_reason = f"Missing image: {', '.join(missing)}"
+                        logger_mp.warning(recorder.incomplete_reason)
                     states = {
                         "left_arm": {                                                                    
                             "qpos":   left_arm_state.tolist(),    # numpy.array -> list
@@ -603,16 +601,20 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
-                    wave_sources = {wave.side: wave} if wave is not None else wave_telemetry
-                    for side, wave_source in wave_sources.items():
+                    for side, wave_source in wave_telemetry.items():
                         wave_key = f"{side}_ee"
                         states[wave_key]["stamp"] = wave_source.recording_stamps.get("state")
                         actions[wave_key]["stamp"] = wave_source.recording_stamps.get("action")
-                    if args.sim:
-                        sim_state = sim_state_subscriber.read_data()            
-                        recorder.add_item(colors=colors, depths=depths, states=states, actions=actions, sim_state=sim_state)
-                    else:
-                        recorder.add_item(colors=colors, depths=depths, states=states, actions=actions)
+                    if recorder.add_item(
+                        colors=colors, depths={}, states=states, actions=actions,
+                        sim_state=sim_state_subscriber.read_data() if args.sim else None,
+                        timestamp=frame_timestamp, camera_timestamps=camera_timestamps,
+                    ) is False:
+                        RECORD_RUNNING = False
+                        reason = recorder.error or "Could not enqueue recording frame"
+                        recorder.save_episode(incomplete_reason=recorder.incomplete_reason or reason)
+                        logger_mp.error(f"Recording stopped: {reason}")
+                        exit_status = 1
 
             current_time = time.time()
             time_elapsed = current_time - start_time
@@ -631,15 +633,7 @@ if __name__ == '__main__':
         for reader in wave_telemetry.values():
             reader.close()
         # A remote Wave can be active even if the first subscriber failed to open.
-        wave_shutdown_confirmed = args.ee != "sharpa_wave"
-        if wave is not None:
-            try:
-                wave.close()
-                wave_shutdown_confirmed = True
-            except Exception as exc:
-                logger_mp.error(f"Arm homing skipped because Wave shutdown failed ({exc})")
-                exit_status = 1
-        if wave_shutdown_confirmed:
+        if args.ee != "sharpa_wave":
             try:
                 arm_ctrl.ctrl_dual_arm_go_home()
             except Exception as e:
@@ -680,9 +674,13 @@ if __name__ == '__main__':
             logger_mp.error(f"Failed to stop sim state subscriber: {e}")
         
         try:
-            if args.record:
+            if recorder is not None:
                 recorder.close()
+                if recorder.error:
+                    logger_mp.error(f"Recording failed: {recorder.error}")
+                    exit_status = 1
         except Exception as e:
             logger_mp.error(f"Failed to close recorder: {e}")
+            exit_status = 1
         logger_mp.info("✅ Finally, exiting program.")
         exit(exit_status)

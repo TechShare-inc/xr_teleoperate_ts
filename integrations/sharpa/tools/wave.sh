@@ -22,8 +22,11 @@ Usage: wave.sh COMMAND
   relay HOST_PC_IP [--configure]
                          Forward Wave feedback on H2-Plus. Run with sudo.
                          --configure also sets up forwarding and SNAT until relay exit.
+  xr [XR OPTIONS]        Start XR arm tracking on Thor. The Host PC controls the hands.
+  xr --record [--host USER@HOST_PC] [XR OPTIONS]
+                         Record both hands. --host opens and closes the SSH tunnel.
   tunnel USER@HOST_PC    Forward both telemetry ports from Thor over SSH.
-  record [XR OPTIONS]    Start the Thor XR recorder for both telemetry streams.
+  record [XR OPTIONS]    Alias for xr --record.
 
 Host PC settings can be set in .local/teleop/host.env. See the README runbook.
 EOF
@@ -33,6 +36,9 @@ fail() {
     printf '%s\n' "$*" >&2
     exit 2
 }
+
+forwarding=(-NT -o ExitOnForwardFailure=yes
+            -L 127.0.0.1:5556:127.0.0.1:5556 -L 127.0.0.1:5557:127.0.0.1:5557)
 
 case "${1:-}" in
     host|check|calibrate|calibrate-neutral|network)
@@ -152,16 +158,54 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         ;;
     tunnel)
         (( $# == 2 )) || fail "Usage: wave.sh tunnel USER@HOST_PC"
-        exec ssh -NT -o ExitOnForwardFailure=yes \
-            -L 127.0.0.1:5556:127.0.0.1:5556 -L 127.0.0.1:5557:127.0.0.1:5557 -- "$2"
+        exec ssh "${forwarding[@]}" -- "$2"
         ;;
-    record)
+    xr|record)
+        record=false
+        if [[ "$1" == record ]]; then record=true; fi
         shift
+        host=""
+        options=()
+        while (( $# )); do
+            case "$1" in
+                --record) record=true ;;
+                --host)
+                    [[ -n "${2:-}" && "$2" != -* ]] || fail "Usage: wave.sh xr --record --host USER@HOST_PC"
+                    host="$2"
+                    shift
+                    ;;
+                *) options+=("$1") ;;
+            esac
+            shift
+        done
         cd -- "$repo_dir/teleop"
-        exec "${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py \
-            --arm H2 --ee sharpa_wave --record \
-            --wave-endpoint "${WAVE_LEFT_ENDPOINT:-tcp://127.0.0.1:5556}" \
-            --wave-right-endpoint "${WAVE_RIGHT_ENDPOINT:-tcp://127.0.0.1:5557}" "$@"
+        xr=("${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py --arm H2 --ee sharpa_wave)
+        if [[ -n "$host" ]]; then
+            [[ "$record" == true ]] || fail "--host requires --record"
+            # A private master lets SSH finish authentication and bind both ports
+            # before XR starts. Closing it leaves unrelated SSH sessions alone.
+            tunnel_dir="$(mktemp -d /tmp/wave-ssh.XXXXXXXX)"
+            close_tunnel() {
+                if [[ -S "$tunnel_dir/master" ]]; then
+                    ssh -S "$tunnel_dir/master" -O exit -- "$host" || true
+                fi
+                rmdir "$tunnel_dir" || true
+            }
+            trap close_tunnel EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            ssh -fM -S "$tunnel_dir/master" "${forwarding[@]}" -- "$host"
+            WAVE_LEFT_ENDPOINT=tcp://127.0.0.1:5556
+            WAVE_RIGHT_ENDPOINT=tcp://127.0.0.1:5557
+        fi
+        if [[ "$record" == true ]]; then
+            xr+=(--record --wave-endpoint "${WAVE_LEFT_ENDPOINT:-tcp://127.0.0.1:5556}"
+                 --wave-right-endpoint "${WAVE_RIGHT_ENDPOINT:-tcp://127.0.0.1:5557}")
+        fi
+        if [[ -z "$host" ]]; then
+            exec "${xr[@]}" "${options[@]}"
+        fi
+        "${xr[@]}" "${options[@]}"
         ;;
     help|-h|--help)
         usage
