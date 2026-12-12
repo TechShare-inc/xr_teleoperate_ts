@@ -58,13 +58,24 @@ Run Thor as your usual user. Enter the sudo password if prompted for the relay. 
 
 Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs.
 
+### Direct XR on Thor without a Host PC
+
+Complete [direct Wave SDK setup](README.md#direct-xr-control-of-sharpa-on-h2) once. For this mode, skip the two-machine launch above. The arms move to standby at launch. Choose one command.
+
+| Input | Thor command |
+|---|---|
+| Controller triggers | `./ts_teleop thor --ee sharpa --record --task-name demo` |
+| Headset hand tracking | `./ts_teleop thor --ee sharpa --input-mode hand --record --task-name demo` |
+
+Thor runs the cameras and XR with the local Wave SDK. No relay, sudo or MANUS service is needed. Use the keys below. Full physical replay of these recordings still uses the Host PC and relay.
+
 ### Thor keyboard controls
 
-Update both machines and restart the Host PC Wave service before using the new controls. Launching XR moves the H2 arms to standby. Keep clear of the robot.
+For remote MANUS, update both machines and restart the Host PC Wave service before using the new controls. Launching XR moves the H2 arms to standby. Keep clear of the robot.
 
 | Key | Action in the Thor XR terminal |
 |---|---|
-| **Space** | Start tracking. Press again to save any active episode and hold the arm pose and hand targets. Press again to resume following the controllers and gloves. |
+| **Space** | Start tracking. Press again to save any active episode and hold the arm pose and hand targets. Press again to resume following live input. |
 | **R** | While tracking with `--record`, start an episode or stop and save it. Tracking continues. |
 | **H** | Save any active episode, disable the hands and return the arms home. XR stays open. Press **Space** to start again. |
 | **Q** | Save any active episode, return to standby and close XR. In a managed session Thor then stops the cameras and relay, disconnecting the Host PC service. |
@@ -80,7 +91,7 @@ For separate services, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `.
 
 ### Optional open-hand motion
 
-Append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22 zero-radian targets) when starting from standby and before disabling on a normal **H** or **Q**. Pause and resume skip this motion. Velocity limits still apply. SDK acknowledgement confirms the target only. Registration, replay, faults and lost connections skip this return.
+For remote MANUS only, append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22 zero-radian targets) when starting from standby and before disabling on a normal **H** or **Q**. Pause and resume skip this motion. Velocity limits still apply. SDK acknowledgement confirms the target only. Registration, replay, faults and lost connections skip this return.
 
 ## Replay an episode on Thor
 

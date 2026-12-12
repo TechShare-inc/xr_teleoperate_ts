@@ -50,7 +50,7 @@ def targets(episode, arm_only):
     info = episode["info"]
     if info.get("robot", "H2") != "H2" or info.get("qpos_unit", "rad") != "rad":
         raise ValueError("Expected H2 arm actions in radians")
-    if not arm_only and info.get("end_effector", "sharpa_wave") != "sharpa_wave":
+    if not arm_only and info.get("end_effector", "sharpa_wave") not in ("sharpa_wave", "sharpa"):
         raise ValueError("Expected Sharpa Wave hands")
     parts = ["left_arm", "right_arm"]
     if not arm_only:

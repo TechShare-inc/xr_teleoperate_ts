@@ -532,6 +532,30 @@ The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates
 
 Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
 
+#### Direct XR control of Sharpa on H2
+
+Use this mode for a Thor-only demo with XR controllers or headset hand tracking. It skips the Host PC, MANUS gloves and relay. The default command without `--ee sharpa` still uses remote MANUS and Sharpa V4.
+
+Install the aarch64 Wave SDK 5.1.0 under `/opt/sharpa-wave-sdk` on Thor. Check the serial numbers and firmware in `integrations/sharpa/examples/{left,right}-profile.yaml`. From the repository root, use a separate Python 3.10 environment for the Wave dependencies. The setup flag skips building the MANUS binding. It has no effect on hardware operation.
+
+```bash
+python3.10 -m venv integrations/sharpa/.venv
+integrations/sharpa/.venv/bin/python integrations/sharpa/tools/setup_wave.py --mock
+```
+
+If Python 3.10 is available through Conda, activate that environment and use `python -m venv` in the first command. XR automatically finds the resulting environment. Use `--wave-python PATH` for another interpreter or `--sharpa-sdk-root DIR` for a different SDK location.
+
+**Launching either command moves the H2 arms to standby.** Choose one mode. In controller mode each trigger curls the corresponding fingers. In hand mode XR finger bends drive the flexion joints. Other axes retain their initial targets.
+
+```bash
+./ts_teleop thor --ee sharpa --record
+./ts_teleop thor --ee sharpa --input-mode hand --record
+```
+
+Use [the same keyboard controls](QUICKSTART.md#thor-keyboard-controls) in both modes. For an existing camera service, replace `thor` with `xr`. Use `--sharpa-side left` or `--sharpa-side right` for one hand. Full physical replay needs both hands recorded and the remote Wave service. The `--wave-neutral` option is available only for remote MANUS.
+
+A separate single-hand local MANUS configuration can be run with `./ts_teleop xr --wave-config /path/to/left.yaml --wave-python /path/to/wave/bin/python --record` when its SDK and camera service are already installed and running as appropriate. This legacy mode uses **R** to start, **S** to toggle recording and **Q** to exit.
+
 #### Ubuntu Wave host with Thor XR recording
 
 Connect the Host PC by Wi-Fi to the router on the same `192.168.125.0/24` LAN as Thor's USB Ethernet adapter (`192.168.125.163`). Disable client isolation on this trusted robot LAN. The Host PC needs NetworkManager with permission to modify the active connection. Thor needs `ip` and `iptables`.

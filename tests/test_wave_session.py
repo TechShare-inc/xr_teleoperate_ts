@@ -1,6 +1,7 @@
 """Wave telemetry and Host PC control tests."""
 
 import math
+import sys
 import time
 from dataclasses import replace
 from unittest.mock import Mock
@@ -9,14 +10,69 @@ import numpy as np
 import pytest
 
 pytest.importorskip("dexim.sharpa")
+import yaml
 import zmq
 from dexim.core.messages import (
     HandState,
+    SkeletonJoint,
     TopicBuilder,
     pack_data_message,
 )
 
-from teleop.robot_control.wave_session import WaveTelemetry
+from teleop.robot_control.wave_session import SharpaXRSession, WaveSession, WaveTelemetry
+
+
+@pytest.fixture
+def mock_wave(tmp_path):
+    context = zmq.Context()
+    publisher = context.socket(zmq.PUB)
+    publisher.bind("tcp://127.0.0.1:*")
+    config = tmp_path / "mock.yaml"
+    joint_ids = list(range(25))
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "sharpa": {
+                    "side": "left",
+                    "glove_id": 42,
+                    "retargeting": {"root_joint_id": 0, "joint_ids": joint_ids},
+                },
+                "subscriber": {"address": publisher.getsockopt_string(zmq.LAST_ENDPOINT)},
+                "interface": {"mode": "mock"},
+            }
+        )
+    )
+    topic = TopicBuilder().observation.hand_state("manus", "left")
+    started = time.monotonic()
+
+    def publish(stamp=None):
+        stamp = time.time() if stamp is None else stamp
+        elapsed = time.monotonic() - started
+        joints = [
+            SkeletonJoint(
+                i,
+                (
+                    i * 0.001,
+                    i * 0.0001 * math.sin(elapsed),
+                    -i * 0.0005 * (1 + math.sin(elapsed * 3)),
+                ),
+                (1, 0, 0, 0),
+            )
+            for i in joint_ids
+        ]
+        message = HandState(42, "left", stamp, joints)
+        publisher.send_multipart(pack_data_message(topic, stamp, [message.to_dict()]))
+
+    session = WaveSession(sys.executable, config, simulation=True)
+    try:
+        yield session, publish
+    finally:
+        try:
+            session.close()
+        finally:
+            publisher.close(linger=0)
+            context.term()
+    assert session.process.poll() is not None
 
 
 def until(check, timeout=5):
@@ -75,6 +131,144 @@ def test_wave_telemetry_tracks_streams_independently_and_ignores_older_samples(m
         telemetry.close()
         publisher.close(linger=0)
         context.term()
+
+
+@pytest.mark.parametrize("input_after_start", [None, False, True])
+def test_wave_requires_operator_start_and_fresh_input(mock_wave, input_after_start):
+    session, publish = mock_wave
+
+    def standby():
+        publish()
+        session.check()
+        return session.side == "left"
+
+    until(standby)
+    for _ in range(20):
+        publish()
+        session.check()
+        assert session.recording_positions() == ([], [])
+        time.sleep(0.01)
+    if input_after_start is None:
+        return
+
+    before_start = time.time()
+    session.start()
+    actions = set()
+
+    def record():
+        publish()
+        session.check()
+        state, action = session.recording_positions()
+        if action and state:
+            assert len(state) == len(action) == 22
+            assert set(session.recording_stamps) == {"state", "action"}
+            assert min(session.recording_stamps.values()) > before_start
+            actions.add(tuple(action))
+        return len(actions) >= 3
+
+    if input_after_start:
+        until(record)
+
+    def check_fault():
+        if not input_after_start:
+            publish(before_start)
+        session.check()
+
+    with pytest.raises(RuntimeError, match="(?i)input|source|target deadline expired"):
+        until(check_fault)
+    publish()
+    assert session.process.wait(timeout=5) != 0
+
+
+@pytest.mark.parametrize("stall_xr", [False, True])
+def test_wave_stops_while_tracking(mock_wave, stall_xr):
+    session, publish = mock_wave
+
+    def standby():
+        publish()
+        session.check()
+        return session.side is not None
+
+    until(standby)
+    session.start()
+
+    def tracking():
+        publish()
+        session.check()
+        return bool(session.recording_positions()[1])
+
+    until(tracking)
+    if not stall_xr:
+        session.close()
+        assert session.process.returncode == 0
+        return
+
+    deadline = time.monotonic() + 4
+    while session.process.poll() is None and time.monotonic() < deadline:
+        publish()
+        time.sleep(0.01)
+    assert session.process.poll() == 1
+    with pytest.raises(RuntimeError, match="XR heartbeat lost"):
+        session.check()
+
+
+def test_wave_cleans_up_after_configuration_error(tmp_path):
+    config = tmp_path / "invalid.yaml"
+    config.write_text("{}")
+    session = WaveSession(sys.executable, config, simulation=True)
+    try:
+        with pytest.raises(RuntimeError, match="Invalid configuration"):
+            until(session.check)
+    finally:
+        session.close()
+    assert session.process.poll() != 0
+
+
+@pytest.mark.parametrize("mode", ["controller", "hand"])
+def test_sharpa_xr_drives_and_records_both_hands(tmp_path, mode):
+    session = SharpaXRSession(
+        sys.executable, tmp_path, ("left", "right"), mode, simulation=True
+    )
+    # Valid 25-point hands with right-angle bends at alternating joints.
+    points = np.array([(i // 2, (i + 1) // 2, 0) for i in range(25)]) * 0.01
+    data = Mock(
+        left_ctrl_triggerValue=2.0, right_ctrl_triggerValue=5.0,
+        left_hand_pos=points, right_hand_pos=points,
+    )
+    try:
+        def ready():
+            session.check()
+            return session.side == "left"
+
+        until(ready)
+        session.start()
+        time.sleep(0.3)  # Waiting for the first XR event is not tracking loss.
+
+        def recorded():
+            session.update(data, time.monotonic())
+            session.check()
+            hands = session.recording_by_side()
+            return all(
+                len(q) == 22 and len(target) == 22 and any(value > 0 for value in target)
+                for q, target in hands.values()
+            )
+
+        until(recorded)
+        assert session.tracking
+        session.set_paused(True)
+        assert not session.tracking
+        time.sleep(0.35)
+        session.check()
+        session.set_paused(False)
+        time.sleep(0.35)
+        session.check()
+        until(recorded)
+        if mode == "controller":
+            with pytest.raises(RuntimeError, match="input stopped updating"):
+                until(session.check)
+    finally:
+        assert session.close() == (mode != "controller")
+    assert session.process.returncode == (1 if mode == "controller" else 0)
 
 
 @pytest.fixture

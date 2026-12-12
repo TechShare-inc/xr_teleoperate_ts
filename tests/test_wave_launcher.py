@@ -67,6 +67,15 @@ def test_xr_and_record(launch, tmp_path):
     launch("xr", "--host", status=2)
 
 
+@pytest.mark.parametrize("options", [("--ee", "sharpa"), ("--ee=sharpa",)])
+def test_direct_xr_skips_remote_discovery(launch, options):
+    _, args = launch("xr", *options, "--input-mode", "hand", "--record")
+    assert args == [
+        "teleop_hand_and_arm.py", "--arm", "H2", "--ee", "sharpa",
+        "--input-mode", "hand", "--record",
+    ]
+
+
 def test_explicit_endpoints_leave_host_independent(launch):
     _, args = launch("xr", "--record", "--wave-endpoint", "tcp://demo:6001")
     assert "--wave-remote" not in args

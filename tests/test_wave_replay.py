@@ -44,7 +44,9 @@ def test_episode_clock_and_legacy_fps(tmp_path, episode):
     assert replay.load_episode(path)[2] == [0, 0.05]
 
 
-def test_physical_actions_must_be_complete(episode):
+@pytest.mark.parametrize("ee", ["sharpa", "sharpa_wave"])
+def test_physical_actions_must_be_complete(episode, ee):
+    episode["info"]["end_effector"] = ee
     assert replay.targets(episode, False).shape == (2, 58)
     del episode["data"][1]["actions"]["left_ee"]
     with pytest.raises(ValueError, match="left_ee"):

@@ -45,7 +45,7 @@ def xr(monkeypatch):
         "right": ("tcp://host:5557", "sharpa-right"),
     }
 
-    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False):
+    def run(record, remote=False, expect_arm=True, neutral=False, keyboard=False, direct=False):
         def start():
             press = ipc.call_args.kwargs["on_press"]
             press("r")
@@ -54,12 +54,14 @@ def xr(monkeypatch):
 
         ipc.return_value.start.side_effect = start
         argv = [str(script), "--arm", "H2", "--ee", "sharpa_wave", "--motion", "--ipc"]
+        if direct:
+            argv[4] = "sharpa"
         if keyboard:
             argv.remove("--ipc")
             argv.extend(["--blend-seconds", "0.02"])
         if record:
             argv.append("--record")
-            if not remote:
+            if not remote and not direct:
                 argv.extend(["--wave-endpoint", "tcp://127.0.0.1:5556"])
         if remote:
             argv.extend(["--wave-remote", "--wave-host", "192.168.125.103"])
@@ -73,7 +75,7 @@ def xr(monkeypatch):
             assert arm.call_args.kwargs["start_at_home"] is True
         else:
             arm.assert_not_called()
-        if not remote:
+        if not remote and not direct:
             arm.return_value.ctrl_dual_arm_go_home.assert_not_called()
         return result.value.code
 
@@ -261,7 +263,8 @@ def test_webrtc_recording_uses_three_jpegs_without_decoding(xr):
 
 
 @pytest.mark.parametrize("restart", [False, True])
-def test_wave_keyboard_session(xr, restart):
+@pytest.mark.parametrize("direct", [False, True])
+def test_wave_keyboard_session(xr, restart, direct):
     from threading import Event
     from unittest.mock import call
 
@@ -295,6 +298,22 @@ def test_wave_keyboard_session(xr, restart):
         if key == "space":
             press(key)  # keyboard auto-repeat
 
+    if direct:
+        local = sys.modules["teleop.robot_control.wave_session"].SharpaXRSession.return_value
+        local.check.side_effect = tick
+        local.recording_by_side.return_value = {
+            side: ([0.1] * 22, [0.2] * 22) for side in ("left", "right")
+        }
+        assert xr.run(record=True, keyboard=True, direct=True) == 0
+        assert local.start.call_count == 1 + restart
+        assert local.set_paused.call_args_list == [call(True), call(False), call(True)]
+        assert local.close.call_count == 2
+        assert xr.writer.return_value.save_episode.call_count == 2 + restart
+        assert xr.arm.ctrl_dual_arm_go_home.call_args_list == (
+            [call(release=False), call()] if restart else [call(release=False)]
+        )
+        xr.controller.assert_not_called()
+        return
     remote.tick.side_effect = tick
     remote.close.return_value = restart
     assert xr.run(record=True, remote=True, keyboard=True) == 0
@@ -302,7 +321,13 @@ def test_wave_keyboard_session(xr, restart):
     assert remote.set_paused.call_args_list == [
         call(True, blend=False), call(False, blend=True), call(True, blend=False)
     ]
-    assert [c.args[0] for c in remote.blend.call_args_list] == [0.0, 1.0] * (2 + restart)
+    # Scheduler delays can insert intermediate weights even with a short ramp.
+    weights = [c.args[0] for c in remote.blend.call_args_list]
+    for _ in range(2 + restart):
+        end = weights.index(1.0) + 1
+        assert weights[0] == 0 and weights[:end] == sorted(weights[:end])
+        weights = weights[end:]
+    assert not weights
     remote.standby.assert_called_once_with(neutral=False)
     assert xr.arm.ctrl_dual_arm_go_home.call_args_list == (
         [call(release=False), call()] if restart else [call(release=False)]

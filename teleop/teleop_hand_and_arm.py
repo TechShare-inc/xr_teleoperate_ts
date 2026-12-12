@@ -178,16 +178,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     # basic control parameters
     parser.add_argument('--frequency', type = float, default = 30.0, help = 'control and record \'s frequency')
-    parser.add_argument('--input-mode', choices=['hand', 'controller'], help='Select XR pose tracking (default: controller for sharpa_wave, hand otherwise)')
+    parser.add_argument('--input-mode', choices=['hand', 'controller'], help='Select XR pose tracking (default: controller for Sharpa, hand otherwise)')
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
-    parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
+    parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave', 'sharpa'], help='Select end effector controller')
     parser.add_argument('--wave-remote', action='store_true', help='Start and stop the Wave host from XR')
     parser.add_argument('--blend-seconds', type=float, default=1.0,
                         help='H2 Wave keyboard startup and resume blend duration (default 1 s)')
     parser.add_argument('--wave-neutral', action='store_true',
                         help='Command open hands on live start and normal exit')
     parser.add_argument('--wave-host', help='Wave Host PC IP (default: auto-discover)')
+    parser.add_argument('--wave-config', help='Dexim Sharpa site configuration for --ee sharpa_wave')
+    parser.add_argument('--wave-python', help='Python executable for the local Wave environment')
+    parser.add_argument('--sharpa-sdk-root', default='/opt/sharpa-wave-sdk', help='Local Sharpa Wave SDK path')
+    parser.add_argument('--sharpa-side', choices=['left', 'right', 'both'], default='both', help='Hands to drive with --ee sharpa')
     parser.add_argument('--wave-endpoint', help='Left Wave telemetry endpoint published by the Host PC')
     parser.add_argument('--wave-node-id', default='sharpa-left', help='Left Wave node ID')
     parser.add_argument('--wave-right-endpoint', help='Right Wave telemetry endpoint published by the Host PC')
@@ -212,7 +216,7 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
     if args.input_mode is None:
-        args.input_mode = "controller" if args.ee == "sharpa_wave" else "hand"
+        args.input_mode = "controller" if args.ee in ("sharpa_wave", "sharpa") else "hand"
     logger_mp.debug(f"args: {args}")
 
     if args.ee == "dex1_internal" and args.motion:
@@ -229,6 +233,9 @@ if __name__ == '__main__':
         parser.error("--wave-neutral requires --wave-remote.")
     if args.wave_host is not None and not args.wave_remote:
         parser.error("--wave-host requires --wave-remote.")
+    local_manus = args.wave_config is not None
+    if local_manus and (args.ee != "sharpa_wave" or args.wave_remote or wave_endpoints or not args.wave_python):
+        parser.error("--wave-config requires --ee sharpa_wave and --wave-python without remote options.")
     if args.wave_remote:
         if args.sim:
             parser.error("--wave-remote starts physical hands and cannot be used with --sim.")
@@ -242,14 +249,16 @@ if __name__ == '__main__':
             parser.error("Wave recording requires a TCP endpoint and a nonempty node ID.")
         if len(set(wave_endpoints.values())) != len(wave_endpoints):
             parser.error("Left and right Wave streams must identify different publishers.")
-    elif args.ee == "sharpa_wave" and args.record:
+    elif args.ee == "sharpa_wave" and args.record and not local_manus:
         parser.error("Wave recording requires --wave-remote, --wave-endpoint or --wave-right-endpoint.")
     if args.ee == "sharpa_wave" and args.record:
         if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
             parser.error("--wave-max-sample-age must be finite and positive.")
 
-    wave_keyboard = args.arm == "H2" and args.wave_remote and not args.ipc
+    direct_xr = args.ee == "sharpa"
+    wave_keyboard = args.arm == "H2" and (args.wave_remote or direct_xr) and not args.ipc
     session_failure = None
+    wave = None
     remote_wave = None
     if wave_keyboard and not (math.isfinite(args.blend_seconds) and args.blend_seconds > 0):
         parser.error("--blend-seconds must be finite and positive.")
@@ -362,10 +371,27 @@ if __name__ == '__main__':
             arm_ctrl = R1_A7_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
 
         # end-effector
-        if wave_endpoints:
-            from teleop.robot_control.wave_session import WaveTelemetry
-            for side, (endpoint, node_id) in wave_endpoints.items():
-                wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
+        if args.ee == "sharpa":
+            from teleop.robot_control.wave_session import SharpaXRSession
+
+            wave_venv = os.path.join(parent_dir, "integrations/sharpa/.venv/bin/python")
+            wave_python = args.wave_python or (
+                wave_venv if os.path.isfile(wave_venv) else sys.executable
+            )
+            sides = ("left", "right") if args.sharpa_side == "both" else (args.sharpa_side,)
+            def open_direct_wave():
+                return SharpaXRSession(
+                    wave_python, args.sharpa_sdk_root, sides, args.input_mode, simulation=args.sim
+                )
+
+            wave = open_direct_wave()
+        elif args.ee == "sharpa_wave":
+            from teleop.robot_control.wave_session import WaveSession, WaveTelemetry
+            if wave_endpoints:
+                for side, (endpoint, node_id) in wave_endpoints.items():
+                    wave_telemetry[side] = WaveTelemetry(endpoint, node_id, args.wave_max_sample_age)
+            elif local_manus:
+                wave = WaveSession(args.wave_python, args.wave_config, simulation=args.sim)
         elif args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
@@ -452,9 +478,15 @@ if __name__ == '__main__':
         phase = "standby"
         show_controls()
         logger_mp.info("Keep clear. Standby and normal exit can move the robot.")
-        READY = True
+        READY = wave is None
         head_img = left_wrist_img = right_wrist_img = None
         while not STOP:
+            if wave is not None:
+                wave.check()
+                if phase == "standby":
+                    if not READY and wave.side is not None:
+                        READY = True
+                        logger_mp.info("Local Wave service ready.")
             if transition:
                 action = transition
                 phase = "returning home" if action == "home" else "transition"
@@ -468,20 +500,29 @@ if __name__ == '__main__':
                 if action == "home":
                     logger_mp.info("Returning Wave hands to standby.")
                     arm_ctrl.hold_current_pose()
-                    if not remote_wave.standby(neutral=args.wave_neutral):
+                    if direct_xr:
+                        if not wave.close():
+                            raise RuntimeError("Local Wave service failed during standby")
+                    elif not remote_wave.standby(neutral=args.wave_neutral):
                         raise RuntimeError("Wave standby unconfirmed")
-                    logger_mp.info("Both hands disabled. Returning arms home.")
+                    logger_mp.info("Wave disabled. Returning arms home.")
                     if not arm_ctrl.ctrl_dual_arm_go_home(release=False):
                         raise RuntimeError("H2 home position was not confirmed")
                     returned_home = True
                     START = False
+                    if direct_xr and not STOP:
+                        READY = False
+                        wave = open_direct_wave()
                     phase = "standby"
                     logger_mp.info("Standby reached. Press [Space] to start tracking.")
                 else:
                     paused = action == "pause"
                     if paused:
                         arm_ctrl.hold_current_pose()
-                    remote_wave.set_paused(paused, blend=not paused)
+                    if direct_xr:
+                        wave.set_paused(paused)
+                    else:
+                        remote_wave.set_paused(paused, blend=not paused)
                     if paused:
                         phase = "paused"
                         logger_mp.info("Paused. Holding pose. [Space] resume, [H] standby.")
@@ -496,9 +537,17 @@ if __name__ == '__main__':
                     remote_wave.tick()
                 for reader in wave_telemetry.values():
                     reader.recording_positions()
-                if phase == "standby" and START and not STOP:
+                if phase == "standby" and START and not STOP and (wave is None or READY):
                     returned_home = False
                     phase = "starting"
+                    if wave is not None:
+                        if recorder is not None:
+                            from teleop.utils.wave_recording import wave_metadata
+                            active_sides = wave.hand_samples if direct_xr else (wave.side,)
+                            recorder.info.update(wave_metadata(args, sides=active_sides))
+                        wave.start()
+                        if direct_xr:
+                            wave.take_xr_event(tv_wrapper.tvuer.motion_data_ready_shared)
                     if remote_wave is not None:
                         remote_wave.start(cancelled=lambda: STOP or transition == "home",
                                           neutral=args.wave_neutral, blend=wave_keyboard)
@@ -545,9 +594,14 @@ if __name__ == '__main__':
                     right_wrist_img = img_client.get_right_wrist_frame()
 
             # record mode
-            host_wave_positions = {
-                side: reader.recording_positions() for side, reader in wave_telemetry.items()
-            }
+            if args.ee == "sharpa" and args.record:
+                host_wave_positions = wave.recording_by_side()
+            elif local_manus and args.record:
+                host_wave_positions = {wave.side: wave.recording_positions()}
+            else:
+                host_wave_positions = {
+                    side: reader.recording_positions() for side, reader in wave_telemetry.items()
+                }
             if RECORD_RUNNING and recorder.error:
                 save_recording(recorder.error)
                 logger_mp.error(f"Recording stopped: {recorder.error}")
@@ -597,6 +651,8 @@ if __name__ == '__main__':
                         publish_reset_category(1, reset_pose_publisher)
 
             # get xr's tele data
+            if args.ee == "sharpa":
+                xr_stamp = wave.take_xr_event(tv_wrapper.tvuer.motion_data_ready_shared)
             tele_data = tv_wrapper.get_tele_data()
             if args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
                 with left_hand_pos_array.get_lock():
@@ -625,7 +681,9 @@ if __name__ == '__main__':
             else:
                 pass
             with xr_motion_data_ready.get_lock():
-                xr_motion_data_ready.value = tele_data.motion_data_ready
+                xr_motion_data_ready.value = (
+                    wave.xr_seen if args.ee == "sharpa" else tele_data.motion_data_ready
+                )
             
             if wave_keyboard and (STOP or transition):
                 continue
@@ -647,7 +705,8 @@ if __name__ == '__main__':
                                       -tele_data.right_ctrl_thumbstickValue[0] * 0.3)
 
             if phase in ("starting", "resuming") and blend is None:
-                if not tele_data.motion_data_ready:
+                fresh_motion = xr_stamp is not None if direct_xr else tele_data.motion_data_ready
+                if not fresh_motion:
                     time.sleep(1 / args.frequency)
                     continue
                 from teleop.robot_control.tracking_blend import TrackingBlend
@@ -669,21 +728,24 @@ if __name__ == '__main__':
             if blend is not None:
                 advancing = blend.weight < 1.0
                 sol_q, sol_tauff = blend.step(time.monotonic(), sol_q, sol_tauff)
-                if advancing:
+                if advancing and remote_wave is not None:
                     remote_wave.blend(blend.weight)
-                if blend.caught_up and remote_wave.mode == "tracking":
+                hands_tracking = wave.tracking if direct_xr else remote_wave.mode == "tracking"
+                if blend.caught_up and hands_tracking:
                     blend = None
                     phase = "tracking"
                     logger_mp.info("Tracking active.")
                     if args.record:
                         logger_mp.info("[R] start recording")
+            if direct_xr:
+                wave.update(tele_data, xr_stamp, weight=blend.weight if blend else 1.0)
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data
             if args.record:
                 READY = recorder.is_ready() # now ready to (2) enter RECORD_RUNNING state
                 # dex hand or gripper
-                if wave_telemetry:
+                if wave_telemetry or wave is not None:
                     left_ee_state, left_hand_action = host_wave_positions.get("left", ([], []))
                     right_ee_state, right_hand_action = host_wave_positions.get("right", ([], []))
                     current_body_state, current_body_action = [], []
@@ -800,10 +862,16 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
-                    for side, wave_source in wave_telemetry.items():
+                    if args.ee == "sharpa":
+                        wave_stamps = {side: sample.stamps for side, sample in wave.hand_samples.items()}
+                    elif local_manus:
+                        wave_stamps = {wave.side: wave.recording_stamps}
+                    else:
+                        wave_stamps = {side: reader.recording_stamps for side, reader in wave_telemetry.items()}
+                    for side, stamps in wave_stamps.items():
                         wave_key = f"{side}_ee"
-                        states[wave_key]["stamp"] = wave_source.recording_stamps.get("state")
-                        actions[wave_key]["stamp"] = wave_source.recording_stamps.get("action")
+                        states[wave_key]["stamp"] = stamps.get("state")
+                        actions[wave_key]["stamp"] = stamps.get("action")
                     if recorder.add_item(
                         colors=colors, depths={}, states=states, actions=actions,
                         sim_state=sim_state_subscriber.read_data() if args.sim else None,
@@ -826,13 +894,21 @@ if __name__ == '__main__':
         session_failure = f"XR session failed: {exc}"
         import traceback
         logger_mp.error(traceback.format_exc())
-        if args.ee == "sharpa_wave":
+        if args.ee in ("sharpa_wave", "sharpa"):
             exit_status = 1
     finally:
         wave_stopped = False
         phase = "closing"
         if RECORD_RUNNING:
             save_recording(session_failure)
+        if wave is not None:
+            try:
+                wave_stopped = wave.close()
+                if not wave_stopped:
+                    raise RuntimeError("Local Wave service exited with an error")
+            except Exception as exc:
+                logger_mp.error(f"Wave shutdown failed: {exc}")
+                exit_status = 1
         if remote_wave is not None:
             try:
                 if remote_wave.started:
@@ -849,9 +925,8 @@ if __name__ == '__main__':
                 exit_status = 1
         for reader in wave_telemetry.values():
             reader.close()
-        # Only a normal remote stop can confirm that both Wave hands paused.
-        if args.ee != "sharpa_wave" or (
-            args.arm == "H2" and STOP and session_failure is None and wave_stopped
+        if args.ee not in ("sharpa_wave", "sharpa") or (
+            args.arm == "H2" and STOP and session_failure is None and wave_stopped and not returned_home
         ):
             try:
                 if arm_ctrl.ctrl_dual_arm_go_home() is False:

@@ -1,5 +1,6 @@
 """Run the Thor services behind one foreground XR terminal."""
 
+import argparse
 import os
 import signal
 import subprocess
@@ -67,7 +68,7 @@ def check_services(services, logs):
             raise failure(name, logs / f"{name}.log", f"exited unexpectedly ({code})")
 
 
-def run(args, logs):
+def run(args, logs, *, relay_required=True):
     interrupted = None
 
     def interrupt(signum, frame):
@@ -78,11 +79,12 @@ def run(args, logs):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous = signal.signal(sig, interrupt)
             stack.callback(signal.signal, sig, previous)
-        relay = stack.enter_context(
-            service("relay", logs, ["sudo", "-n", LAUNCHER, "relay", "--watch-stdin"])
-        )
-        camera = stack.enter_context(service("camera", logs, [LAUNCHER, "camera"]))
-        services = {"camera": camera, "relay": relay}
+        services = {}
+        if relay_required:
+            services["relay"] = stack.enter_context(
+                service("relay", logs, ["sudo", "-n", LAUNCHER, "relay", "--watch-stdin"])
+            )
+        services["camera"] = stack.enter_context(service("camera", logs, [LAUNCHER, "camera"]))
         deadline = time.monotonic() + 60
         pending = set(services)
         while pending:
@@ -134,7 +136,7 @@ def run(args, logs):
 def main(args):
     if "-h" in args or "--help" in args:
         report(
-            "Usage: ./ts_teleop thor [XR OPTIONS]\nRun cameras, relay and XR. Q ends all three."
+            "Usage: ./ts_teleop thor [XR OPTIONS]\nRun cameras and XR. Direct --ee sharpa skips the relay. Q ends the session."
         )
         report("Example: ./ts_teleop thor --record --task-name demo")
         report("For all forwarded options run ./ts_teleop xr --help.")
@@ -145,17 +147,23 @@ def main(args):
         raise RuntimeError(
             "Run ./ts_teleop thor without sudo. Only the relay needs it."
         )
-    if camera_online() or relay_host() is not None:
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--ee", default="sharpa_wave")
+    parser.add_argument("--wave-config")
+    options, _ = parser.parse_known_args(args)
+    relay_required = options.ee == "sharpa_wave" and options.wave_config is None
+    if camera_online() or (relay_required and relay_host() is not None):
         raise RuntimeError(
             "Camera or relay already running. Stop it first or use ./ts_teleop xr."
         )
-    if subprocess.call(["sudo", "-v"]):
+    if relay_required and subprocess.call(["sudo", "-v"]):
         raise RuntimeError("Could not authorize the Thor relay.")
     runs = SITE / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     logs = Path(tempfile.mkdtemp(dir=runs, prefix=time.strftime("thor-%Y%m%d-%H%M%S-")))
-    report(f"[Thor] Starting cameras and relay. Logs in {logs}")
-    return run(args, logs)
+    services = "cameras and relay" if relay_required else "cameras"
+    report(f"[Thor] Starting {services}. Logs in {logs}")
+    return run(args, logs, relay_required=relay_required)
 
 
 if __name__ == "__main__":

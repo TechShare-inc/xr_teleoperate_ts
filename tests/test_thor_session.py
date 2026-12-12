@@ -20,7 +20,10 @@ session.SITE = Path.cwd()
 session.LAUNCHER = Path.cwd() / "launcher"
 session.camera_online = lambda: Path("camera.ready").exists()
 session.relay_host = lambda: b"waiting" if Path("relay.ready").exists() else None
-sys.exit(session.main(["--record", "--task-name", "test demo"]))
+args = ["--record", "--task-name", "test demo"]
+if os.getenv("FAIL") == "direct":
+    args.append("--ee=sharpa")
+sys.exit(session.main(args))
 """
 CHILD = """#!/usr/bin/python3
 import os, signal, sys, time, tty
@@ -53,7 +56,10 @@ elif name == "camera":
     finally:
         event("stopped")
 else:
-    assert sys.argv[2:] == ["--record", "--task-name", "test demo"]
+    expected = ["--record", "--task-name", "test demo"]
+    if os.getenv("FAIL") == "direct":
+        expected.append("--ee=sharpa")
+    assert sys.argv[2:] == expected
     assert os.tcgetpgrp(0) == os.getpgrp()
     tty.setcbreak(0)
     try:
@@ -73,7 +79,7 @@ event("stopped")
 
 
 @pytest.mark.parametrize(
-    "action", ["q", "ctrl-c", "crash", "startup", "conflict", "term", "relay", "xr"]
+    "action", ["direct", "q", "ctrl-c", "crash", "startup", "conflict", "term", "relay", "xr"]
 )
 def test_session(tmp_path, action):
     for name, code in [
@@ -83,6 +89,8 @@ def test_session(tmp_path, action):
             '#!/bin/sh\n[ "$1" = -v ] && exit 0\n[ "$1" = -n ] || exit 1\nshift\nexec "$@"\n',
         ),
     ]:
+        if name == "sudo" and action == "direct":
+            continue
         path = tmp_path / name
         path.write_text(code)
         path.chmod(0o755)
@@ -112,9 +120,14 @@ def test_session(tmp_path, action):
             elif action == "term":
                 process.terminate()
             elif action != "xr":
-                os.write(master, b" r?hq" if action == "q" else b"\x03")
+                os.write(master, b" r?hq" if action in ("q", "direct") else b"\x03")
         output = process.communicate(timeout=5)[0]
         history = events.read_text()
+        if action == "direct":
+            assert process.returncode == 0, output
+            assert "relay" not in history and "Host PC" not in output
+            assert history.index("xr stopped") < history.index("camera stopped")
+            return
         if action == "conflict":
             assert not history and "already running" in output
             return
