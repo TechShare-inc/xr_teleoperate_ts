@@ -101,3 +101,33 @@ def test_calibrate_requires_destination(pair):
     )
     assert result.exit_code == 2
     assert "--output" in result.output
+
+
+@pytest.mark.parametrize("right_side", ["left", "right"])
+def test_guided_calibration_checks_both_sides_before_first_pose(
+    pair, tmp_path, monkeypatch, right_side
+):
+    from unittest.mock import Mock, call
+
+    from dexim.sharpa.teleop import manus_sdk32
+
+    monkeypatch.delenv("SHARPA_MANUS_CORE_IP", raising=False)
+    sdk = Mock(gloves={1: "left", 2: right_side})
+    sdk.begin_calibration.return_value = 1
+    sdk.step_info.return_value = ("Flat", "Keep still")
+    sdk.calibration.side_effect = [b"left", b"right"]
+    monkeypatch.setattr(manus_sdk32, "ManusSdk32", lambda: sdk)
+    result = CliRunner().invoke(
+        sharpa_group,
+        ["calibrate-manus", "--config", str(pair[0]), "--config", str(pair[1])],
+        input="\n\n",
+    )
+    sdk.shutdown.assert_called_once()
+    if right_side == "left":
+        assert result.exit_code and "expected right" in result.output
+        sdk.begin_calibration.assert_not_called()
+    else:
+        assert result.exit_code == 0, result.output
+        assert sdk.finish_calibration.call_args_list == [call(1), call(2)]
+        for side in ("left", "right"):
+            assert (tmp_path / f"{side}-manus.cal").read_bytes() == side.encode()

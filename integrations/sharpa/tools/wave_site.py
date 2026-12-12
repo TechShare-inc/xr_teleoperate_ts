@@ -9,7 +9,7 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def prepare_site(site: Path, assets: Path) -> None:
-    """Fill in missing configs and neutral captures without replacing local edits."""
+    """Fill in missing configs and calibrations without replacing local edits."""
     site.mkdir(parents=True, exist_ok=True)
     optimizer = assets / "sharpa-manus-sdk" / "retargeting_alg_release_V4.0"
     for side, rate, node, port in (
@@ -17,9 +17,10 @@ def prepare_site(site: Path, assets: Path) -> None:
         ("right", 60, "sharpa-right", 5557),
     ):
         neutral = f"{side}-neutral.json"
-        if (assets / neutral).is_file() and not (site / neutral).exists():
-            with (site / neutral).open("xb") as output:
-                output.write((assets / neutral).read_bytes())
+        for name in (neutral, f"{side}-manus.cal"):
+            if (assets / name).is_file() and not (site / name).exists():
+                with (site / name).open("xb") as output:
+                    output.write((assets / name).read_bytes())
 
         target = site / f"{side}.yaml"
         if target.exists():

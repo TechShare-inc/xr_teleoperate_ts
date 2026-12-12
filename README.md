@@ -482,22 +482,22 @@ Keep the extracted SDKs in a permanent directory such as `~/wave-assets`. The in
   sharpa-wave-sdk/{VERSION,lib/,python/}
   sharpa-manus-sdk/retargeting_alg_release_V4.0/
   manus-sdk/Python/setup.py
-  left-neutral.json    (optional)
-  right-neutral.json   (optional)
+  left-manus.cal, left-neutral.json     (optional matching pair)
+  right-manus.cal, right-neutral.json   (optional matching pair)
 ```
 
 Run from the repository root on the Host PC.
 
 ```bash
 ./wave.sh setup --assets ~/wave-assets
-./wave.sh calibrate   # Skip if both captures match the operator, gloves and SDK
+./wave.sh calibrate   # Skip when reusing matching glove and neutral captures
 ./wave.sh check
 ./wave.sh network
 ```
 
-Setup creates a private Python environment and fills in missing files in `.local/teleop/` using the evaluated hand serials, glove IDs and profiles. Existing YAML, captures and `host.env` overrides take precedence. No environment activation is needed. To replace a single capture, run `./wave.sh calibrate left` or `./wave.sh calibrate right`. The optional check compares the pair and checks file paths without connecting to hardware.
+Setup creates a private Python environment and fills in missing files in `.local/teleop/` using the evaluated hand serials, glove IDs and profiles. Existing YAML, captures and `host.env` overrides take precedence. No environment activation is needed. Follow the [guided MANUS procedure](integrations/sharpa/README.md#guided-manus-calibration) for both gloves or select one with `./wave.sh calibrate left` or `./wave.sh calibrate right`. The optional check compares the pair and checks file paths without connecting to hardware.
 
-The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. Recapture neutral alignment when switching SDKs.
+The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. For 3.1.1 or remote MANUS Core, calibrate in MANUS Core first and use `./wave.sh calibrate-neutral` in place of `./wave.sh calibrate`. Recapture neutral alignment when switching SDKs.
 
 Run the relay command printed by `network` on the H2-Plus and leave it running. Then run **`./wave.sh host` on the Host PC**. Both hands start moving automatically once ready. Ctrl-C there stops both. After Wi-Fi reconnects, repeat the network step and restart the relay if the Host PC address changed.
 

@@ -13,7 +13,9 @@ Usage: wave.sh COMMAND
 
   setup --assets DIR [--legacy-manus]
                          Install the H2-Plus host environment and prepare both hands.
-  calibrate [left|right] Capture neutral alignment for one or both gloves.
+  calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
+  calibrate-neutral [left|right]
+                         Capture only neutral alignment (also for legacy or remote).
   host [SECONDS]         Start both Waves on the Host PC. Default is until Ctrl-C.
   check                 Validate the Host PC configuration files without motion.
   network [H2_IP]        Add temporary Host PC routes and show its current Wi-Fi IP.
@@ -33,7 +35,7 @@ fail() {
 }
 
 case "${1:-}" in
-    host|check|calibrate|network)
+    host|check|calibrate|calibrate-neutral|network)
         if [[ -f "$site_dir/host.env" ]]; then
             # This is an optional, operator-owned Bash settings file.
             source "$site_dir/host.env"
@@ -70,7 +72,7 @@ case "${1:-help}" in
         "$venv/bin/python" "$tools_dir/wave_site.py" "$site_dir" "$assets"
         echo "Existing site files and host.env overrides are preserved. Run ./wave.sh check."
         ;;
-    host|check|calibrate)
+    host|check|calibrate|calibrate-neutral)
         action="$1"
         shift
         (( $# <= 1 )) || fail "Usage: wave.sh $action"
@@ -85,25 +87,32 @@ case "${1:-help}" in
         right_config="${WAVE_RIGHT_CONFIG:-$site_dir/right.yaml}"
         command -v -- "$wave_cli" >/dev/null ||
             fail "dexim-sharpa was not found. Activate the Wave environment or set WAVE_CLI in $site_dir/host.env."
-        for config in "$left_config" "$right_config"; do
+        configs=("$left_config" "$right_config")
+        if [[ "$action" == calibrate* ]]; then
+            case "${1:-both}" in
+                left) configs=("$left_config") ;;
+                right) configs=("$right_config") ;;
+                both) ;;
+                *) fail "Usage: wave.sh $action [left|right]" ;;
+            esac
+        fi
+        for config in "${configs[@]}"; do
             [[ -f "$config" ]] ||
-                fail "Missing site configuration $config. Set WAVE_LEFT_CONFIG and WAVE_RIGHT_CONFIG in $site_dir/host.env."
+                fail "Missing site configuration $config. Check $site_dir/host.env."
         done
         if [[ "$action" == check ]]; then
             exec "$wave_cli" config validate "$left_config" "$right_config"
         fi
-        if [[ "$action" == calibrate ]]; then
-            case "${1:-both}" in
-                left|right|both) ;;
-                *) fail "Usage: wave.sh calibrate [left|right]" ;;
-            esac
-            for side in left right; do
-                [[ "${1:-both}" == both || "${1:-}" == "$side" ]] || continue
-                config="$left_config"
-                if [[ "$side" == right ]]; then config="$right_config"; fi
-                echo "Calibrating $side glove"
+        if [[ "$action" == calibrate* ]]; then
+            if [[ "$action" == calibrate ]]; then
+                args=()
+                for config in "${configs[@]}"; do args+=(--config "$config"); done
+                "$wave_cli" calibrate-manus "${args[@]}"
+            fi
+            for config in "${configs[@]}"; do
                 "$wave_cli" calibrate-neutral --config "$config"
             done
+            echo "Calibration complete."
             exit 0
         fi
         if [[ "$wave_cli" == "$venv/bin/dexim-sharpa" ]]; then

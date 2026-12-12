@@ -123,13 +123,17 @@ def check(config_path: str | None) -> None:
                     if config.sharpa.retargeting.backend == "vector":
                         from dexim.sharpa.node.vector_solver import VectorSolver
 
-                        solver = VectorSolver(config.sharpa.side, assets["optimizer_root"])
+                        solver = VectorSolver(
+                            config.sharpa.side, assets["optimizer_root"]
+                        )
                         report["optimizer_asset_manifest"] = solver.asset_manifest
                     else:
                         from dexim.sharpa.node.retargeter import v4_native_libraries
 
                         v4_native_libraries(Path(assets["optimizer_root"]))
-                except (ImportError, OSError, ValueError, RuntimeError, KeyError) as exc:
+                except (
+                    ImportError, OSError, ValueError, RuntimeError, KeyError
+                ) as exc:
                     retargeting_error = str(exc)
                 report["retargeting_error"] = retargeting_error
     click.echo(json.dumps(report, indent=2))
@@ -183,6 +187,24 @@ def run(
             node._cleanup_zmq()
 
 
+@sharpa_group.command(name="calibrate-manus")
+@click.option("--config", "paths", required=True, multiple=True,
+              type=click.Path(exists=True, dir_okay=False))
+def calibrate_manus(paths):
+    """Guide MANUS glove calibration without opening a Wave connection."""
+    from dexim.sharpa.teleop.glove_wizard import calibrate_pair
+
+    hands = [_load(path).sharpa for path in paths]
+    if not all(hand.retargeting.neutral_alignment for hand in hands):
+        raise click.UsageError("Set sharpa.retargeting.neutral_alignment for each hand")
+    if len({h.side for h in hands}) != len(hands):
+        raise click.UsageError("Provide one configuration per side")
+    try:
+        calibrate_pair(hands)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @sharpa_group.command(name="calibrate-neutral")
 @click.option("--config", "config_path", required=True, type=click.Path(exists=True))
 @click.option(
@@ -200,7 +222,10 @@ def calibrate_neutral(config_path, output):
                 "Pass --output or set sharpa.retargeting.neutral_alignment"
             )
         output = Path(neutral)
-    click.pause("Hold your hand flat and relaxed, fingers straight; press any key.")
+    click.pause(
+        f"Hold your {config.sharpa.side} hand flat and relaxed with fingers straight. "
+        "Press any key and hold still until saved."
+    )
     from dexim.sharpa.teleop.calibration import capture_alignment
 
     try:

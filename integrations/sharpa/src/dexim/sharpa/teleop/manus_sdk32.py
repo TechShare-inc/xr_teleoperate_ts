@@ -24,7 +24,7 @@ class ManusSdk32:
     def start(self, glove, on_frame, on_error, *, remote_ip=None):
         self.start_streams({glove: on_frame}, on_error, remote_ip=remote_ip)
 
-    def start_streams(self, callbacks, on_error, *, remote_ip=None):
+    def _initialize(self, remote_ip):
         if remote_ip is None:
             self._check(self.lib.CoreSdk_InitializeIntegrated(), "initialization")
         else:
@@ -40,6 +40,9 @@ class ManusSdk32:
             self.lib.CoreSdk_InitializeCoordinateSystemWithVUH(coordinates[0], True),
             "world coordinate setup",
         )
+
+    def start_streams(self, callbacks, on_error, *, remote_ip=None):
+        self._initialize(remote_ip)
 
         def on_raw_skeleton(stream):
             stamp, arrival = time.time(), time.monotonic()
@@ -103,6 +106,95 @@ class ManusSdk32:
                 f"Expected one local integrated MANUS host, found {count[0]}"
             )
         raise RuntimeError(f"MANUS Core host {remote_ip} was not discovered")
+
+    def connect_for_calibration(self):
+        self._initialize(None)
+        self.gloves = {}
+
+        def on_landscape(landscape):
+            # Copy IDs and sides while the SDK owns the callback data.
+            devices = landscape.gloveDevices
+            sides = {self.enums.Side.Left: "left", self.enums.Side.Right: "right"}
+            self.gloves = {
+                devices.gloves[i].id: sides.get(devices.gloves[i].side)
+                for i in range(devices.gloveCount)
+            }
+
+        self._check(
+            self.sdk.register_landscape_callback(on_landscape),
+            "glove discovery registration",
+        )
+        self._connect(None)
+
+    def _calibration_command(self, glove, command, operation):
+        args = self.ffi.new("GloveCalibrationArgs*", {"gloveId": glove})
+        accepted = self.ffi.new("bool*")
+        self._check(command(args[0], accepted), operation)
+        if not accepted[0]:
+            raise RuntimeError(f"MANUS rejected {operation} for glove {glove:X}")
+
+    def begin_calibration(self, glove: int) -> int:
+        args = self.ffi.new("GloveCalibrationArgs*", {"gloveId": glove})
+        count = self.ffi.new("uint32_t*")
+        self._check(
+            self.lib.CoreSdk_GloveCalibrationGetNumberOfSteps(args[0], count),
+            "calibration step count",
+        )
+        if not count[0]:
+            raise RuntimeError(f"MANUS returned no steps for glove {glove:X}")
+        self._calibration_command(
+            glove, self.lib.CoreSdk_GloveCalibrationStart, "calibration start"
+        )
+        return count[0]
+
+    def _step_args(self, glove, index):
+        return self.ffi.new(
+            "GloveCalibrationStepArgs*", {"gloveId": glove, "stepIndex": index}
+        )
+
+    def step_info(self, glove: int, index: int) -> tuple[str, str]:
+        args = self._step_args(glove, index)
+        data = self.ffi.new("GloveCalibrationStepData*")
+        self._check(
+            self.lib.CoreSdk_GloveCalibrationGetStepData(args[0], data),
+            "calibration instructions",
+        )
+        return (
+            self.ffi.string(data.title).decode("utf-8", errors="replace"),
+            self.ffi.string(data.description).decode("utf-8", errors="replace"),
+        )
+
+    def run_step(self, glove: int, index: int) -> bool:
+        """Return False when the operator can retry this zero-based step."""
+        args = self._step_args(glove, index)
+        completed = self.ffi.new("bool*")
+        self._check(
+            self.lib.CoreSdk_GloveCalibrationStartStep(args[0], completed),
+            "calibration step",
+        )
+        return bool(completed[0])
+
+    def finish_calibration(self, glove: int) -> None:
+        self._calibration_command(
+            glove, self.lib.CoreSdk_GloveCalibrationFinish, "calibration finish"
+        )
+
+    def cancel_calibration(self, glove: int) -> None:
+        self._calibration_command(
+            glove, self.lib.CoreSdk_GloveCalibrationStop, "calibration stop"
+        )
+
+    def restore_calibration(self, glove: int, data: bytes) -> None:
+        if not 0 < len(data) <= 16 * 1024 * 1024:
+            raise ValueError("Invalid MANUS calibration size")
+        buffer = self.ffi.new("unsigned char[]", data)
+        result = self.ffi.new("SetGloveCalibrationReturnCode*")
+        self._check(
+            self.lib.CoreSdk_SetGloveCalibration(glove, buffer, len(data), result),
+            "calibration restore",
+        )
+        if result[0] != self.enums.SetGloveCalibrationReturnCode.Success:
+            raise RuntimeError(f"MANUS rejected calibration restore (code {result[0]})")
 
     def calibration(self, glove):
         size = self.ffi.new("uint32_t*")

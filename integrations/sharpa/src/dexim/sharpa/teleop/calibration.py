@@ -61,7 +61,9 @@ def alignment_record(config, source_report, solver):
         record["method"] = "neutral glove palm aligned to the Wave URDF palm"
     else:
         rotation = neutral_rotation(frames)
-        record["method"] = "flat neutral index/middle/ring proximal direction to model +Z"
+        record["method"] = (
+            "flat neutral index/middle/ring proximal direction to model +Z"
+        )
     record["rotation_wxyz"] = rotation.as_quat()[[3, 0, 1, 2]].tolist()
     return record
 
@@ -82,6 +84,7 @@ def capture_alignment(config, output):
         baseline.write_text(
             json.dumps(
                 {
+                    "neutral_alignment": str(Path(output).resolve()),
                     "glove_id": config.sharpa.get_glove_id(),
                     "side": config.sharpa.side,
                     "joint_ids": config.sharpa.retargeting.joint_ids,
@@ -105,10 +108,15 @@ def capture_alignment(config, output):
         producer.start()
         try:
             messages.get(timeout=5)
-            if not ready.wait(22):
-                raise TimeoutError("glove stream did not become ready")
-            enabled.set()
-            time.sleep(2)
+            deadline = time.monotonic() + 22
+            while not ready.wait(0.1):
+                if not producer.is_alive():
+                    break  # Surface the SDK error from the source report below.
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("glove stream did not become ready")
+            else:
+                enabled.set()
+                time.sleep(2)
         finally:
             stop.set()
             producer.join(5)

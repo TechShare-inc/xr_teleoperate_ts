@@ -54,6 +54,9 @@ class _GloveStream:
         glove = self.baseline["glove_id"]
         self.id = int(glove, 16) if isinstance(glove, str) else glove
         self.side = self.baseline.get("side", "left")
+        # Neutral capture uses a temporary baseline with the final output path.
+        neutral = Path(self.baseline.get("neutral_alignment", baseline_path))
+        self.calibration_path = neutral.with_name(f"{self.side}-manus.cal")
         self.output = Path(output)
         self.topic = topic
         fields = ("nodeId", "parentId", "chainType", "fingerJointType", "side")
@@ -69,7 +72,7 @@ class _GloveStream:
         self.fields = fields
         self.last_pose = None
         self.report = {
-            "scope": "live read-only Manus SDK in separate process; no Sharpa access",
+            "scope": "live Manus SDK in separate process; no Sharpa access",
             "glove_id": hex(self.id),
             "published_count": 0,
             "stale_callback_drops": 0,
@@ -194,10 +197,12 @@ def publish_manus_streams(messages, enabled, stop, ready, specifications):
     pending = {}
     callback_error = None
     legacy_callback = None
+    accept_after = 0.0
 
     def stage(glove, stamp, arrival, nodes):
         with lock:
-            pending[glove] = (stamp, arrival, nodes)
+            if arrival >= accept_after:
+                pending[glove] = (stamp, arrival, nodes)
 
     def legacy_ready(_):
         nonlocal legacy_callback
@@ -227,6 +232,32 @@ def publish_manus_streams(messages, enabled, stop, ready, specifications):
                 failed,
                 remote_ip=remote_ip,
             )
+            if remote_ip is None:
+                restore = [s for s in streams if s.calibration_path.is_file()]
+                if restore:
+                    # A successful connection can precede glove discovery.
+                    deadline = time.monotonic() + 10
+                    while True:
+                        with lock:
+                            if callback_error is not None:
+                                raise callback_error
+                            missing = [s.side for s in restore if s.id not in pending]
+                        if not missing:
+                            break
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"No MANUS skeleton for: {', '.join(missing)}"
+                            )
+                        if stop.wait(0.01):
+                            return
+                    for stream in restore:
+                        path = stream.calibration_path
+                        client.restore_calibration(stream.id, path.read_bytes())
+                        stream.report["restored_calibration"] = str(path)
+                    # Reject queued frames and callbacks already in flight.
+                    with lock:
+                        accept_after = time.monotonic()
+                        pending.clear()
             node_info = client.node_info
             calibration = client.calibration
         else:
