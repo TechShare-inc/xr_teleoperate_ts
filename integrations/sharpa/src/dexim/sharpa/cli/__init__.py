@@ -240,7 +240,8 @@ def calibrate_neutral(config_path, output):
 @click.option(
     "--report", default="/tmp/sharpa-teleop.json", type=click.Path(path_type=Path)
 )
-def teleop(config_path, seconds, report):
+@click.option("--remote", is_flag=True, help="Wait in standby for remote control.")
+def teleop(config_path, seconds, report, remote):
     """Start one or two local MANUS-to-Wave controllers. Ctrl-C stops them."""
     if not math.isfinite(seconds):
         raise click.ClickException("seconds must be finite")
@@ -256,7 +257,7 @@ def teleop(config_path, seconds, report):
     from dexim.sharpa.teleop.runtime import run_teleop
 
     try:
-        result = run_teleop(configs, seconds=seconds, report_path=report)
+        result = run_teleop(configs, seconds=seconds, report_path=report, remote=remote)
     except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Stopped; motors disabled. Report: {report}")

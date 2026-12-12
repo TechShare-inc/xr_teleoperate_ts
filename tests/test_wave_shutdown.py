@@ -17,7 +17,7 @@ def xr(monkeypatch):
         "televuer", "teleimager.image_client", "sshkeyboard", "teleop.robot_control.robot_arm",
         "teleop.robot_control.robot_arm_ik", "teleop.robot_control.wave_session",
         "teleop.utils.episode_writer", "teleop.utils.ipc", "teleop.utils.motion_switcher",
-        "teleop.utils.wave_recording",
+        "teleop.utils.wave_recording", "teleop.robot_control.remote_wave",
     ):
         monkeypatch.setitem(sys.modules, module, MagicMock())
     script = Path(__file__).resolve().parents[1] / "teleop" / "teleop_hand_and_arm.py"
@@ -36,7 +36,13 @@ def xr(monkeypatch):
     data.motion_data_ready = True
     data.right_ctrl_aButton = True  # Stop after one frame.
 
-    def run(record):
+    controller = sys.modules["teleop.robot_control.remote_wave"].RemoteWaveController
+    controller.return_value.endpoints = {
+        "left": ("tcp://host:5556", "sharpa"),
+        "right": ("tcp://host:5557", "sharpa-right"),
+    }
+
+    def run(record, remote=False, expect_arm=True):
         def start():
             press = ipc.call_args.kwargs["on_press"]
             press("r")
@@ -46,16 +52,24 @@ def xr(monkeypatch):
         ipc.return_value.start.side_effect = start
         argv = [str(script), "--arm", "H2", "--ee", "sharpa_wave", "--motion", "--ipc"]
         if record:
-            argv.extend(["--record", "--wave-endpoint", "tcp://127.0.0.1:5556"])
+            argv.append("--record")
+            if not remote:
+                argv.extend(["--wave-endpoint", "tcp://127.0.0.1:5556"])
+        if remote:
+            argv.extend(["--wave-remote", "--wave-host", "192.168.125.103"])
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as result:
             runpy.run_path(str(script), run_name="__main__")
-        arm.assert_called_once()
+        if expect_arm:
+            arm.assert_called_once()
+        else:
+            arm.assert_not_called()
         arm.return_value.ctrl_dual_arm_go_home.assert_not_called()
         return result.value.code
 
     return SimpleNamespace(run=run, telemetry=telemetry, writer=writer, camera=camera,
-                           metadata=metadata, arm=arm.return_value)
+                           metadata=metadata, arm=arm.return_value, controller=controller,
+                           data=data, ipc=ipc)
 
 
 def test_wave_startup_failure_skips_homing(xr):
@@ -113,3 +127,70 @@ def test_episode_creation_failure_keeps_arm_control(xr):
     xr.arm.ctrl_dual_arm.assert_called_once()
     recorder.add_item.assert_not_called()
     recorder.close.assert_called_once()
+
+
+def test_remote_start_without_recording(xr):
+    remote = xr.controller.return_value
+    assert xr.run(record=False, remote=True) == 0
+    xr.controller.assert_called_once_with(host="192.168.125.103")
+    assert [c[0] for c in remote.method_calls] == ["tick", "start", "tick", "close"]
+    xr.telemetry.assert_not_called()
+
+
+def test_remote_heartbeat_failure_stops_xr(xr):
+    remote = xr.controller.return_value
+    remote.tick.side_effect = [None, RuntimeError("host unavailable")]
+    assert xr.run(record=False, remote=True) == 1
+    xr.arm.ctrl_dual_arm.assert_not_called()
+    remote.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", [None, "record_start", "record_stop"])
+def test_remote_recording(xr, failure):
+    remote = xr.controller.return_value
+    recorder = xr.writer.return_value
+    recorder.episode_id = 5
+    if failure:
+        getattr(remote, failure).side_effect = RuntimeError("host recording unavailable")
+    xr.telemetry.return_value.recording_positions.return_value = ([0.1] * 22, [0.2] * 22)
+    assert xr.run(record=True, remote=True) == (1 if failure else 0)
+    assert xr.telemetry.call_count == 2
+    remote.record_start.assert_called_once_with("episode_0005")
+    remote.record_stop.assert_called_once()
+    remote.close.assert_called_once()
+    xr.arm.ctrl_dual_arm.assert_called_once()
+    recorder.save_episode.assert_called_once()
+    if failure:
+        assert "host recording unavailable" in recorder.save_episode.call_args.kwargs["incomplete_reason"]
+    if failure == "record_start":
+        recorder.add_item.assert_not_called()
+    else:
+        recorder.add_item.assert_called_once()
+
+
+def test_remote_recording_retries_after_failed_start(xr):
+    remote = xr.controller.return_value
+    remote.record_start.side_effect = [RuntimeError("record failed"), None]
+    xr.telemetry.return_value.recording_positions.return_value = ([0.1] * 22, [0.2] * 22)
+    recorder = xr.writer.return_value
+    recorder.episode_id = 4
+    xr.data.right_ctrl_aButton = False
+
+    def next_frame(*args):
+        xr.ipc.call_args.kwargs["on_press"]("s")
+        recorder.episode_id += 1
+        xr.data.right_ctrl_aButton = True
+
+    xr.arm.ctrl_dual_arm.side_effect = next_frame
+    assert xr.run(record=True, remote=True) == 1
+    assert [c.args[0] for c in remote.record_start.call_args_list] == ["episode_0004", "episode_0005"]
+    assert remote.record_stop.call_count == 2
+    assert recorder.save_episode.call_count == 2
+    assert "record failed" in recorder.save_episode.call_args_list[0].kwargs["incomplete_reason"]
+    assert recorder.save_episode.call_args_list[1].kwargs["incomplete_reason"] is None
+    recorder.add_item.assert_called_once()
+
+
+def test_host_missing_before_arm_control(xr):
+    xr.controller.side_effect = RuntimeError("Wave host unavailable")
+    assert xr.run(record=False, remote=True, expect_arm=False) == 1

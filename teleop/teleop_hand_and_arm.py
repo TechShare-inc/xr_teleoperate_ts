@@ -70,6 +70,21 @@ def get_state() -> dict:
         "RECORD_RUNNING": RECORD_RUNNING,
     }
 
+def save_recording(reason=None):
+    """End both halves of an episode, preserving local data on host failure."""
+    global RECORD_RUNNING, RECORD_TOGGLE, exit_status
+    RECORD_RUNNING = RECORD_TOGGLE = False
+    if remote_wave is not None:
+        try:
+            remote_wave.record_stop()
+        except Exception as exc:
+            failure = f"Wave recording stop failed: {exc}"
+            logger_mp.error(failure)
+            reason = reason or failure
+            exit_status = 1
+    recorder.save_episode(incomplete_reason=recorder.incomplete_reason or reason)
+
+
 def recording_images(camera_config, head, left, right):
     """Keep color indices stable even when a camera misses a frame."""
     binocular = camera_config["head_camera"]["binocular"]
@@ -107,6 +122,8 @@ if __name__ == '__main__':
     parser.add_argument('--display-mode', type=str, choices=['immersive', 'ego', 'pass-through'], default='immersive', help='Select XR device display mode')
     parser.add_argument('--arm', type=str, choices=['G1_29', 'G1_23', 'H1_2', 'H1', 'H2', 'R1_A5', 'R1_A7'], default='G1_29', help='Select arm controller')
     parser.add_argument('--ee', type=str, choices=['dex1', 'dex1_internal', 'dex3', 'inspire_ftp', 'inspire_dfx', 'brainco', 'sharpa_wave'], help='Select end effector controller')
+    parser.add_argument('--wave-remote', action='store_true', help='Start and stop the Wave host from XR')
+    parser.add_argument('--wave-host', help='Wave Host PC IP (default: auto-discover)')
     parser.add_argument('--wave-endpoint', help='Left Wave telemetry endpoint published by the Host PC')
     parser.add_argument('--wave-node-id', default='sharpa', help='Left Wave node ID')
     parser.add_argument('--wave-right-endpoint', help='Right Wave telemetry endpoint published by the Host PC')
@@ -144,7 +161,14 @@ if __name__ == '__main__':
         )
         if endpoint is not None
     }
-    if wave_endpoints:
+    if args.wave_host is not None and not args.wave_remote:
+        parser.error("--wave-host requires --wave-remote.")
+    if args.wave_remote:
+        if args.sim:
+            parser.error("--wave-remote starts physical hands and cannot be used with --sim.")
+        if args.ee != "sharpa_wave" or wave_endpoints:
+            parser.error("--wave-remote requires --ee sharpa_wave without explicit telemetry endpoints.")
+    elif wave_endpoints:
         if args.ee != "sharpa_wave" or not args.record:
             parser.error("Wave telemetry endpoints require --ee sharpa_wave and --record.")
         if any(not endpoint.startswith("tcp://") or not node_id
@@ -152,11 +176,14 @@ if __name__ == '__main__':
             parser.error("Wave recording requires a TCP endpoint and a nonempty node ID.")
         if len(set(wave_endpoints.values())) != len(wave_endpoints):
             parser.error("Left and right Wave streams must identify different publishers.")
+    elif args.ee == "sharpa_wave" and args.record:
+        parser.error("Wave recording requires --wave-remote, --wave-endpoint or --wave-right-endpoint.")
+    if args.ee == "sharpa_wave" and args.record:
         if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
             parser.error("--wave-max-sample-age must be finite and positive.")
-    elif args.ee == "sharpa_wave" and args.record:
-        parser.error("Wave recording requires --wave-endpoint or --wave-right-endpoint.")
 
+    session_failure = None
+    remote_wave = None
     recorder = None
     wave_telemetry = {}
     exit_status = 0
@@ -198,6 +225,14 @@ if __name__ == '__main__':
                                      arm_reference_mode="head_yaw"
                                      )
         
+        if args.wave_remote:
+            from teleop.robot_control.remote_wave import RemoteWaveController
+            remote_wave = RemoteWaveController(host=args.wave_host)
+            if args.record:
+                wave_endpoints = remote_wave.endpoints
+                args.wave_endpoint, args.wave_node_id = wave_endpoints["left"]
+                args.wave_right_endpoint, args.wave_right_node_id = wave_endpoints["right"]
+
         # motion mode (G1: Regular mode R1+X, not Running mode R2+A)
         if args.motion:
             if args.input_mode == "controller":
@@ -342,6 +377,8 @@ if __name__ == '__main__':
         logger_mp.info("⚠️  IMPORTANT: Please keep your distance and stay safe.")
         READY = True
         while not STOP:
+            if remote_wave is not None:
+                remote_wave.tick()
             for reader in wave_telemetry.values():
                 reader.recording_positions()
             if START:
@@ -352,6 +389,8 @@ if __name__ == '__main__':
                 if head_img is not None and head_img.bgr is not None:
                     tv_wrapper.render_to_xr(head_img.bgr)
 
+        if not STOP and remote_wave is not None:
+            remote_wave.start(cancelled=lambda: STOP)
         if not STOP:
             logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
 
@@ -362,6 +401,8 @@ if __name__ == '__main__':
         # main loop. robot start to follow VR user's motion
         while not STOP:
             start_time = time.time()
+            if remote_wave is not None:
+                remote_wave.tick()
             # get image
             if camera_config['head_camera']['enable_zmq']:
                 if args.record or xr_need_local_img:
@@ -380,8 +421,7 @@ if __name__ == '__main__':
                 side: reader.recording_positions() for side, reader in wave_telemetry.items()
             }
             if RECORD_RUNNING and recorder.error:
-                RECORD_RUNNING = RECORD_TOGGLE = False
-                recorder.save_episode(incomplete_reason=recorder.incomplete_reason or recorder.error)
+                save_recording(recorder.error)
                 logger_mp.error(f"Recording stopped: {recorder.error}")
                 exit_status = 1
             missing_wave = []
@@ -396,9 +436,7 @@ if __name__ == '__main__':
                 ]
                 if RECORD_RUNNING and missing_wave:
                     reason = f"Stale or missing Wave telemetry: {', '.join(missing_wave)}"
-                    RECORD_RUNNING = False
-                    RECORD_TOGGLE = False
-                    recorder.save_episode(incomplete_reason=recorder.incomplete_reason or reason)
+                    save_recording(reason)
                     logger_mp.error(f"Wave episode saved as incomplete. {reason}")
             if args.record and RECORD_TOGGLE:
                 RECORD_TOGGLE = False
@@ -410,16 +448,19 @@ if __name__ == '__main__':
                     else:
                         try:
                             RECORD_RUNNING = recorder.create_episode()
+                            if not RECORD_RUNNING:
+                                logger_mp.error("Recording unavailable. Press s again after saving completes.")
+                                if recorder.error:
+                                    exit_status = 1
+                            elif remote_wave is not None:
+                                remote_wave.record_start(f"episode_{recorder.episode_id:04d}")
                         except Exception as exc:
-                            logger_mp.error(f"Cannot start recording: {exc}")
+                            if RECORD_RUNNING:
+                                save_recording(f"Wave recording start failed: {exc}")
+                            logger_mp.error(f"Cannot start recording: {exc}. Press s to retry.")
                             exit_status = 1
-                        if not RECORD_RUNNING:
-                            logger_mp.error("Failed to create episode. Recording not started.")
-                            if recorder.error:
-                                exit_status = 1
                 else:
-                    RECORD_RUNNING = False
-                    recorder.save_episode()
+                    save_recording()
                     if args.sim:
                         publish_reset_category(1, reset_pose_publisher)
 
@@ -610,9 +651,8 @@ if __name__ == '__main__':
                         sim_state=sim_state_subscriber.read_data() if args.sim else None,
                         timestamp=frame_timestamp, camera_timestamps=camera_timestamps,
                     ) is False:
-                        RECORD_RUNNING = False
                         reason = recorder.error or "Could not enqueue recording frame"
-                        recorder.save_episode(incomplete_reason=recorder.incomplete_reason or reason)
+                        save_recording(reason)
                         logger_mp.error(f"Recording stopped: {reason}")
                         exit_status = 1
 
@@ -624,12 +664,21 @@ if __name__ == '__main__':
 
     except KeyboardInterrupt:
         logger_mp.info("⛔ KeyboardInterrupt, exiting program...")
-    except Exception:
+    except Exception as exc:
+        session_failure = f"XR session failed: {exc}"
         import traceback
         logger_mp.error(traceback.format_exc())
         if args.ee == "sharpa_wave":
             exit_status = 1
     finally:
+        if remote_wave is not None:
+            if RECORD_RUNNING:
+                save_recording(session_failure)
+            try:
+                remote_wave.close()
+            except Exception as exc:
+                logger_mp.error(f"Wave shutdown failed: {exc}")
+                exit_status = 1
         for reader in wave_telemetry.values():
             reader.close()
         # A remote Wave can be active even if the first subscriber failed to open.

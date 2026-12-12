@@ -8,12 +8,17 @@ import multiprocessing as mp
 import platform
 import signal
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+# Process.start() polls all children, including the other hand's worker. Keep
+# that cleanup from racing a simultaneous join/close in the peer controller.
+_worker_lifecycle = threading.Lock()
 
 
 def v4_native_libraries(root: Path) -> tuple[Path, Path]:
@@ -324,7 +329,8 @@ class Retargeter:
             daemon=True,
         )
         try:
-            self._process.start()
+            with _worker_lifecycle:
+                self._process.start()
             child.close()
             if not parent.poll(self._startup_timeout):
                 raise TimeoutError("optimizer worker startup exceeded deadline")
@@ -489,21 +495,22 @@ class Retargeter:
         self._start()
 
     def _stop_worker(self) -> None:
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
-        if self._process is not None:
-            if self._process.pid is not None:
-                if self._process.is_alive():
-                    self._process.terminate()
-                self._process.join(timeout=1.0)
-                if self._process.is_alive():
-                    self._process.kill()
+        with _worker_lifecycle:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+            if self._process is not None:
+                if self._process.pid is not None:
+                    if self._process.is_alive():
+                        self._process.terminate()
                     self._process.join(timeout=1.0)
-                if self._process.is_alive():
-                    raise RuntimeError("optimizer worker did not stop")
-            self._process.close()
-            self._process = None
+                    if self._process.is_alive():
+                        self._process.kill()
+                        self._process.join(timeout=1.0)
+                    if self._process.is_alive():
+                        raise RuntimeError("optimizer worker did not stop")
+                self._process.close()
+                self._process = None
 
     def close(self) -> None:
         if self._closed:

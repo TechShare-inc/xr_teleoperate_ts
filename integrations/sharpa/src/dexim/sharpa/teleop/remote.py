@@ -1,0 +1,169 @@
+"""Operator-started dual Wave service on the trusted robot LAN."""
+
+import math
+import socket
+import time
+
+import msgpack
+import zmq
+
+PORT = 5578
+BIND = "*"
+DISCOVER = b"xr-wave-v1?"
+ADVERTISE = b"xr-wave-v1!"
+TIMEOUT = 1.0
+
+
+def expose_telemetry(configs):
+    """Use the site's ports without rewriting its standalone loopback settings."""
+    ports = set()
+    for config in configs:
+        endpoint = config.data_endpoint
+        if not config.bind_data or not endpoint.startswith("tcp://"):
+            raise ValueError("remote Wave requires TCP publishers in bind mode")
+        port = int(endpoint.rsplit(":", 1)[-1])
+        if port in ports or port == PORT or not 0 < port <= 65535:
+            raise ValueError("remote Wave requires distinct, valid TCP ports")
+        ports.add(port)
+        config.data_endpoint = f"tcp://{BIND}:{port}"
+    if len(ports) != 2:
+        raise ValueError("remote Wave requires both hands")
+
+
+def _targets(request):
+    targets = {}
+    for side in ("left", "right"):
+        q = request.get(side)
+        if (
+            not isinstance(q, list)
+            or len(q) != 22
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in q)
+        ):
+            raise ValueError(f"invalid {side} replay target")
+        targets[side] = q
+    return targets
+
+
+class Session:
+    def __init__(self, configs, nodes, control, check_nodes):
+        self.nodes = nodes
+        self.control = control
+        self.check_nodes = check_nodes
+        self.streams = {
+            c.sharpa.side: [int(c.data_endpoint.rsplit(":", 1)[1]), c.node_id]
+            for c in configs
+        }
+        self.start_timeout = max(c.control.start_countdown_sec for c in configs) + 5
+        self.owner = None
+        self.episode = None
+        self.mode = "standby"
+
+    def stop(self):
+        before = {side: node.pause_count for side, node in self.nodes.items()}
+        self.control.send_multipart([b"control", b"PAUSE"])
+        deadline = time.monotonic() + 3
+        while any(
+            n.pause_count == before[s] or not n.paused for s, n in self.nodes.items()
+        ):
+            self.check_nodes()
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Wave pause was not confirmed by both hands")
+            time.sleep(0.005)
+        for node in self.nodes.values():
+            node.replay_target = None
+        self.owner = self.episode = None
+        self.mode = "standby"
+        print("Wave standby. Waiting for XR.", flush=True)
+
+    def check(self):
+        self.check_nodes()
+        if self.owner is None:
+            return
+        now = time.monotonic()
+        if now - self.last_seen > TIMEOUT:
+            print("XR heartbeat lost", flush=True)
+            self.stop()
+        elif self.mode == "starting":
+            if all(n.active for n in self.nodes.values()):
+                self.mode = self.requested
+                print(f"Wave {self.mode} active", flush=True)
+            elif now >= self.deadline:
+                self.stop()
+
+    def handle(self, peer, request):
+        cmd = request.get("cmd")
+        if self.owner is not None and peer != self.owner:
+            raise ValueError("another XR session is active")
+        if cmd == "hello":
+            return {"streams": self.streams, "start_timeout": self.start_timeout}
+        if cmd in ("start", "replay"):
+            if self.owner is not None:
+                raise ValueError("Wave already started")
+            targets = _targets(request) if cmd == "replay" else {}
+            for side, node in self.nodes.items():
+                node.replay_target = targets.get(side)
+            self.owner = peer
+            self.requested = "tracking" if cmd == "start" else "replay"
+            self.mode = "starting"
+            self.deadline = time.monotonic() + self.start_timeout
+            self.control.send_multipart([b"control", b"START"])
+        elif cmd == "stop":
+            if self.owner is not None:
+                self.stop()
+        elif self.owner is None:
+            raise ValueError("Wave session ended, start again")
+        elif cmd == "target" and self.mode == "replay":
+            for side, q in _targets(request).items():
+                self.nodes[side].replay_target = q
+        elif cmd == "record" and self.mode == "tracking":
+            episode = request.get("episode")
+            if episode is not None and (not isinstance(episode, str) or not episode):
+                raise ValueError("invalid episode ID")
+            self.episode = episode
+            print(f"XR recording: {episode or 'off'}", flush=True)
+        elif cmd != "tick":
+            raise ValueError("command unavailable in current Wave mode")
+        self.last_seen = time.monotonic()
+        return {"mode": self.mode, "episode": self.episode}
+
+
+def serve(configs, nodes, control, check_nodes):
+    session = Session(configs, nodes, control, check_nodes)
+    ctx = zmq.Context.instance()
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
+        ctx.socket(zmq.ROUTER) as router,
+    ):
+        udp.bind(("" if BIND == "*" else BIND, PORT))
+        udp.setblocking(False)
+        router.linger = 0
+        router.maxmsgsize = 8192
+        router.bind(f"tcp://{BIND}:{PORT}")
+        print(f"Wave ready on port {PORT}. Waiting for XR.", flush=True)
+        while True:
+            session.check()
+            try:
+                data, addr = udp.recvfrom(128)
+                if data == DISCOVER:
+                    udp.sendto(ADVERTISE, addr)
+            except BlockingIOError:
+                pass
+            if not router.poll(5):
+                continue
+            frames = router.recv_multipart()
+            if len(frames) != 2:
+                continue
+            peer, data = frames
+            try:
+                request = msgpack.unpackb(data, raw=False)
+                if not isinstance(request, dict):
+                    continue
+                reply = session.handle(peer, request)
+            except (
+                ValueError,
+                TypeError,
+                OverflowError,
+                msgpack.UnpackException,
+            ) as exc:
+                reply = {"error": str(exc)}
+            router.send_multipart([peer, msgpack.packb(reply, use_bin_type=True)])

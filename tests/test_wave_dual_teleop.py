@@ -1,6 +1,7 @@
 """Exercise the standalone controller with two synthetic gloves and mock Waves."""
 
 import json
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -54,8 +55,7 @@ def publish_test_gloves(messages, enabled, stop, ready, specifications):
         context.term()
 
 
-@pytest.mark.parametrize("drop_right", [False, True])
-def test_dual_teleop_stops_both_hands(tmp_path, monkeypatch, drop_right):
+def mock_pair(tmp_path, monkeypatch, drop_right=False):
     class Guardian:
         def __init__(self, command, **_):
             assert command[command.index("--peer") + 1 :][:3] == ["R", "right", "mock"]
@@ -120,6 +120,12 @@ def test_dual_teleop_stops_both_hands(tmp_path, monkeypatch, drop_right):
             )
         )
 
+    return configs
+
+
+@pytest.mark.parametrize("drop_right", [False, True])
+def test_dual_teleop_stops_both_hands(tmp_path, monkeypatch, drop_right):
+    configs = mock_pair(tmp_path, monkeypatch, drop_right)
     report_path = tmp_path / "session.json"
     if drop_right:
         with pytest.raises(RuntimeError, match="right Wave:"):
@@ -164,3 +170,41 @@ def test_crash_supervisor_attempts_both_hands_after_failure(tmp_path, monkeypatc
     assert result["hands"]["L"]["error"] == "unreachable"
     assert result["hands"]["R"]["disabled_readback"]
     assert not result["disabled_readback"]
+
+def test_remote_repeated_live_and_replay(tmp_path, monkeypatch):
+    configs = mock_pair(tmp_path, monkeypatch)
+    exposed = []
+
+    def serve(prepared, nodes, control, check_nodes):
+        assert prepared == exposed
+        assert all(node.paused and not node.active for node in nodes.values())
+
+        def wait_for(predicate):
+            deadline = time.monotonic() + 6
+            while not all(map(predicate, nodes.values())):
+                check_nodes()
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+
+        for cycle, target in enumerate((None, [0.0] * 22, None), 1):
+            for node in nodes.values():
+                node.replay_target = target
+            before = {node: node.accepted_count for node in nodes.values()}
+            control.send_multipart([b"control", b"START"])
+            wait_for(lambda node: node.active and not node.paused)
+            assert all(node.accepted_count > count for node, count in before.items())
+            if target is not None:
+                for node in nodes.values():
+                    node.replay_target = [0.05] * 22
+                wait_for(lambda node: node.interface.accepted_command[0] > 0.0)
+            control.send_multipart([b"control", b"PAUSE"])
+            wait_for(lambda node: node.paused and node.pause_count == cycle)
+            assert not any(node.active for node in nodes.values())
+
+    monkeypatch.setitem(
+        sys.modules, "dexim.sharpa.teleop.remote",
+        SimpleNamespace(serve=serve, expose_telemetry=exposed.extend),
+    )
+    report = runtime.run_teleop(configs, remote=True, report_path=tmp_path / "session.json")
+    assert report["completed"] and report["disabled_acknowledged"]
+    assert report["disconnected"]

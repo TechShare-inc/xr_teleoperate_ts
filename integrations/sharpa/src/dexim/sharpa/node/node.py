@@ -83,6 +83,11 @@ class SharpaControlNode(PubSubDeviceNode):
         self._frame_index = 0
         self._frame_stamps: dict[int, float] = {}
         self._next_tick = 0.0
+        self.replay_target: list[float] | None = None
+        self._replaying = False
+        self._active = False
+        self._paused = False
+        self.pause_count = 0
         self.accepted_count = 0
         self.rejected_count = 0
         self.last_rejection = None
@@ -116,7 +121,17 @@ class SharpaControlNode(PubSubDeviceNode):
         finally:
             self._samples[name].append(time.perf_counter() - started)
 
-    def _invalidate(self, *, restart_worker: bool = True) -> None:
+    @property
+    def active(self) -> bool:
+        """The SDK has accepted at least one target since the latest START."""
+        return self._active and not self.fault and not self.interface.fault
+
+    @property
+    def paused(self) -> bool:
+        return self._paused and self.interface.stop_acknowledged and not self.fault
+
+    def _invalidate(self, *, shutdown: bool = False) -> None:
+        self._active = self._paused = False
         self._requested = self._armed = self._teleop_active = False
         self._ready_at = None
         self._input_at = None
@@ -134,9 +149,7 @@ class SharpaControlNode(PubSubDeviceNode):
             + 1
         )
         try:
-            if restart_worker:
-                self.retargeter.reset(self.generation)
-            else:
+            if shutdown:
                 self.retargeter.close()
         except Exception as exc:
             errors.append(exc)
@@ -163,7 +176,9 @@ class SharpaControlNode(PubSubDeviceNode):
             if self.interface.fault:
                 self.interface.disconnect()
             self.interface.connect()
+            self.interface.disarm()
             self.interface.read()
+            self._paused = True
             self.fault = None
             self._source_highwater = -math.inf
             self._publisher.activate()
@@ -174,6 +189,11 @@ class SharpaControlNode(PubSubDeviceNode):
         if self.fault or self.interface.fault:
             raise RuntimeError("fault requires explicit STANDBY before START")
         self._invalidate()
+        # Latch the input source for this run. Reset the optimizer only when
+        # entering live mode so PAUSE and replay never wait for a worker restart.
+        self._replaying = self.replay_target is not None
+        if not self._replaying:
+            self.retargeter.reset(self.generation)
         self.interface.connect()
         self.interface.read()
         self._requested = self._teleop_active = True
@@ -186,6 +206,10 @@ class SharpaControlNode(PubSubDeviceNode):
     def on_pause(self) -> None:
         try:
             self._invalidate()
+            if not self.interface.stop_acknowledged:
+                raise RuntimeError("Wave disable was not acknowledged")
+            self._paused = True
+            self.pause_count += 1
         except Exception as exc:
             self.fault = str(exc)
             self.error_count += 1
@@ -206,7 +230,7 @@ class SharpaControlNode(PubSubDeviceNode):
         self._closed = True
         errors = []
         try:
-            self._invalidate(restart_worker=False)
+            self._invalidate(shutdown=True)
         except Exception as exc:
             errors.append(exc)
         for cleanup in (
@@ -306,7 +330,7 @@ class SharpaControlNode(PubSubDeviceNode):
         self._next_tick = now + 1.0 / self.config.control.rate_hz
         try:
             with self._stage("receive"):
-                state = self._receiver.receive()
+                state = None if self._replaying else self._receiver.receive()
             if self.fault:
                 return
             if self.interface.is_connected():
@@ -327,6 +351,16 @@ class SharpaControlNode(PubSubDeviceNode):
                     self._receiver.drain()
                     self._ready_at = None
                     self._epoch_at, self._source_floor = now, self._wall()
+                return
+            if self._replaying:
+                target = self.replay_target
+                if target is None:
+                    raise RuntimeError("replay target cleared before PAUSE")
+                q = self.interface.model.validate(target)
+                if not self._armed:
+                    self.interface.arm(self.generation)
+                    self._armed = True
+                self._write_target(q, self._clock() + self.config.command_timeout_s)
                 return
             if state is not None:
                 self._accept_input(state, self._clock())
@@ -404,39 +438,43 @@ class SharpaControlNode(PubSubDeviceNode):
                     self._source_floor = self._wall()
                     self._input_at = self._result_due_at = None
                     return
-            generation = self.generation
             deadline = min(
                 result.deadline,
                 self._input_at + self.config.input_timeout_s,
                 self._clock() + self.config.command_timeout_s,
             )
-            with self._stage("write"):
-                self.interface.write(
-                    JointCommand(q=result.q, stamp=self._wall()),
-                    generation=generation,
-                    deadline=deadline,
-                )
-            if not self._requested or generation != self.generation:
-                return
-            if self._clock() >= deadline:
-                raise TimeoutError("SDK acknowledgement expired before publication")
-            accepted = self.interface.accepted_command
-            if accepted is None:
-                raise RuntimeError("SDK acknowledgement did not expose accepted target")
-            timings = getattr(self.interface, "timings", {})
-            for name in ("limit", "sdk_write", "sdk_read"):
-                if name in timings:
-                    self._samples[name].append(timings[name])
+            self._write_target(result.q, deadline)
             self._samples["sdk_ack_age"].append(self._clock() - result.submitted_at)
             source_stamp = self._frame_stamps.pop(result.frame_index, None)
             if source_stamp is not None:
                 self._samples["source_to_sdk_ack"].append(self._wall() - source_stamp)
-            if self.is_publishing:
-                with self._stage("publish"):
-                    self._publisher.publish_action(accepted)
-            self.accepted_count += 1
         except Exception as exc:
             self._latch(str(exc))
+
+    def _write_target(self, q, deadline):
+        generation = self.generation
+        with self._stage("write"):
+            self.interface.write(
+                JointCommand(q=q, stamp=self._wall()),
+                generation=generation,
+                deadline=deadline,
+            )
+        if not self._requested or generation != self.generation:
+            return
+        if self._clock() >= deadline:
+            raise TimeoutError("SDK acknowledgement expired before publication")
+        accepted = self.interface.accepted_command
+        if accepted is None:
+            raise RuntimeError("SDK acknowledgement did not expose accepted target")
+        timings = getattr(self.interface, "timings", {})
+        for name in ("limit", "sdk_write", "sdk_read"):
+            if name in timings:
+                self._samples[name].append(timings[name])
+        if self.is_publishing:
+            with self._stage("publish"):
+                self._publisher.publish_action(accepted)
+        self.accepted_count += 1
+        self._active = True
 
     def _poll_once(self, timeout_ms: int) -> None:
         # The core's fixed 5 ms control poll otherwise rounds a 120 Hz pipeline

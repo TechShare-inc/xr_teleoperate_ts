@@ -1,4 +1,4 @@
-"""Standalone teleop with shared MANUS input and independent crash recovery."""
+"""Standalone or remote teleop with shared MANUS input and crash recovery."""
 
 from __future__ import annotations
 
@@ -73,10 +73,16 @@ def _prepare_configs(config):
     return configs
 
 
-def run_teleop(config, *, seconds=0, report_path):
+def run_teleop(config, *, seconds=0, report_path, remote=False):
     if not math.isfinite(seconds) or seconds < 0 or seconds > 86400:
         raise ValueError("seconds must be 0 (until Ctrl-C) or at most 86400")
     configs = _prepare_configs(config)
+    if remote:
+        if seconds:
+            raise ValueError("--seconds is only available for standalone teleop")
+        from dexim.sharpa.teleop.remote import expose_telemetry
+
+        expose_telemetry(configs)
     devices = []
     for member in configs:
         _, profile = load_hardware_profile(
@@ -97,10 +103,10 @@ def run_teleop(config, *, seconds=0, report_path):
         else nullcontext()
     )
     with session as sdk_session:
-        return _run(configs, devices, sdk_session, seconds, report_path)
+        return _run(configs, devices, sdk_session, seconds, report_path, remote)
 
 
-def _run(configs, devices, sdk_session, seconds, report_path):
+def _run(configs, devices, sdk_session, seconds, report_path, remote):
     single = len(configs) == 1
     by_side = {config.sharpa.side: config for config in configs}
     sides_by_id = {config.node_id: side for side, config in by_side.items()}
@@ -137,6 +143,7 @@ def _run(configs, devices, sdk_session, seconds, report_path):
     standby = set()
     guardian = control = None
     subscriptions = 0
+    monitoring = False
 
     def controller_main(side, control_endpoint, status_endpoint):
         current = None
@@ -191,6 +198,8 @@ def _run(configs, devices, sdk_session, seconds, report_path):
                 raise RuntimeError(f"{side} Wave: {node.fault}")
             if not controller.is_alive():
                 raise RuntimeError(f"{side} Wave control node exited")
+        if monitoring and any(time.monotonic() - health[side] > 3 for side in by_side):
+            raise RuntimeError("Wave control node heartbeat lost")
         if not producer.is_alive():
             raise RuntimeError("MANUS producer exited")
         if guardian.poll() is not None:
@@ -283,33 +292,37 @@ def _run(configs, devices, sdk_session, seconds, report_path):
                         )
                     time.sleep(0.01)
 
-            control.send_multipart([b"control", b"START"])
-            ready_deadline = (
-                time.monotonic()
-                + max(config.control.start_countdown_sec for config in configs)
-                + 5
-            )
-            started = None
-            while True:
-                check_nodes()
-                now = time.monotonic()
-                if any(now - health.get(side, 0.0) > 3 for side in by_side):
-                    raise RuntimeError("Wave control node heartbeat lost")
-                if started is None:
-                    if all(node.accepted_count for node in nodes.values()):
-                        started = now
-                        print(
-                            "Teleop active. Ctrl-C stops and releases the Wave hands.",
-                            flush=True,
-                        )
-                    elif now >= ready_deadline:
-                        raise RuntimeError(
-                            "Wave did not accept live targets on every hand after START"
-                        )
-                if seconds and started is not None and now - started >= seconds:
-                    report["duration_s"] = now - started
-                    break
-                time.sleep(0.005)
+            monitoring = True
+            if remote:
+                from dexim.sharpa.teleop.remote import serve
+
+                serve(configs, nodes, control, check_nodes)
+            else:
+                control.send_multipart([b"control", b"START"])
+                ready_deadline = (
+                    time.monotonic()
+                    + max(config.control.start_countdown_sec for config in configs)
+                    + 5
+                )
+                started = None
+                while True:
+                    check_nodes()
+                    now = time.monotonic()
+                    if started is None:
+                        if all(node.active for node in nodes.values()):
+                            started = now
+                            print(
+                                "Teleop active. Ctrl-C releases both hands.",
+                                flush=True,
+                            )
+                        elif now >= ready_deadline:
+                            raise RuntimeError(
+                                "Missing accepted Wave targets after START"
+                            )
+                    if seconds and started is not None and now - started >= seconds:
+                        report["duration_s"] = now - started
+                        break
+                    time.sleep(0.005)
             report["completed"] = True
         except KeyboardInterrupt:
             report["operator_stop"] = True
