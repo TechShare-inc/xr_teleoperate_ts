@@ -75,7 +75,11 @@ Thor runs the cameras and XR with the local Wave SDK. No relay, sudo or MANUS se
 
 ### What happens before standby
 
-Physical H2 startup requires a live camera server and fresh frames on enabled ZMQ streams. Direct XR also waits for the selected Wave hands to connect and pass their initial joint checks. Before arm control, XR and replay check that Unitree reports an active motion controller. This check does not verify balance or identify the controller as the site's WBC.
+Physical H2 startup requires a live camera server and fresh frames on enabled ZMQ streams. Direct XR also waits for the selected Wave hands to connect and pass their initial joint checks. Before creating the arm controller in `--motion`, XR and replay check the active controller and read the H2 state (FSM). A controller name such as `ai` can also appear in damping.
+
+- **FSM 1 (Damping)** or another unsupported state shows `[WAIT]`. Use the H2 remote and your site's normal standing procedure to reach **FSM 4 (StandUp)**, verified on H2-Plus. Press **Q** to cancel while waiting.
+- **FSM 4 or 703** allows arm control. [Unitree’s H2 example](https://github.com/unitreerobotics/unitree_sdk2_python/blob/master/example/h2/high_level/h2_arm_sdk_dds_example.py) also accepts 703, which we have not tested on this robot. These checks do not verify balance.
+- **Keep clear during the wait.** XR automatically proceeds toward the arm standby pose when ready. Replay waits for a fresh **Space** press after an FSM delay.
 
 On exit, the application releases its arm command weight and closes DDS. H2 controller input drives the arms and hands by default. Joystick walking and the two-stick damping shortcut require explicit `--locomotion`.
 

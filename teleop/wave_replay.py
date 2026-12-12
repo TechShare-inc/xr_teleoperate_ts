@@ -308,7 +308,19 @@ def replay(args, actions, stamps):
             return
         from teleop.utils.motion_switcher import MotionSwitcher
 
-        active_mode = MotionSwitcher().require_mode(args.motion)
+        switcher = MotionSwitcher()
+        active_mode = switcher.require_mode(args.motion)
+        while args.motion:
+            waited = switcher.wait_for_h2_arm_sdk(controls.poll)
+            if waited is None or controls.poll():
+                return
+            if not waited:
+                break
+            print("H2 ready. Press Space again to start replay.", flush=True)
+            if not controls.wait_for_start():
+                args.speed = controls.speed
+                return controls.browse
+            active_mode = switcher.require_mode(True)
         print(f"Unitree mode: {active_mode}. No controller switch requested.")
         if controls.poll():
             return

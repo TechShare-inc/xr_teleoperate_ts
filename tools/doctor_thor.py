@@ -23,6 +23,7 @@ XR_CHECK = """
 import teleop.teleop_hand_and_arm, teleop.wave_replay, rerun, msgpack, zmq
 import pinocchio as pin
 from pinocchio import casadi
+from unitree_sdk2py.h2.loco.h2_loco_client import LocoClient
 from unitree_sdk2py.utils.crc import CRC
 CRC()
 casadi.Model(pin.buildModelFromUrdf("assets/h2/H2.urdf"))

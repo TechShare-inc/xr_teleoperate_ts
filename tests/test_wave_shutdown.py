@@ -428,3 +428,11 @@ def test_default_motion_does_not_fall_back_to_debug(xr):
     switcher.require_mode.side_effect = RuntimeError("No active Unitree motion controller")
     assert xr.run(False, direct=True, expect_arm=False) == 1
     switcher.require_mode.assert_called_once_with(True)
+
+
+def test_h2_cancel_fsm_wait_before_arms(xr):
+    switcher = sys.modules["teleop.utils.motion_switcher"].MotionSwitcher.return_value
+    switcher.wait_for_h2_arm_sdk.return_value = None
+    assert xr.run(False, direct=True, expect_arm=False) == 0
+    switcher.wait_for_h2_arm_sdk.assert_called_once()
+    xr.arm.ctrl_dual_arm_go_home.assert_not_called()

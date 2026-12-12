@@ -184,6 +184,7 @@ def test_interrupt_and_restart(
         return wave
 
     switcher = Mock()
+    switcher.wait_for_h2_arm_sdk.return_value = False
     switcher.require_mode.return_value = "normal" if motion else "debug"
     for name, attrs in (
         ("unitree_sdk2py.core.channel", {"ChannelFactoryInitialize": Mock()}),
@@ -361,3 +362,28 @@ def test_replay_cli_mode(monkeypatch, tmp_path, episode, options, motion):
     monkeypatch.setattr(replay, "replay", run)
     replay.main([str(tmp_path), *options])
     assert run.call_args.args[0].motion is motion
+
+
+@pytest.mark.parametrize("waited,starts", [(True, 2), (None, 1)])
+def test_replay_fsm_wait_does_not_start_motion(monkeypatch, episode, waited, starts):
+    from contextlib import nullcontext
+
+    controls = Mock()
+    controls.wait_for_start.side_effect = [True, False]
+    controls.poll.return_value = False
+    controls.browse = False
+    arm = Mock()
+    switcher = Mock()
+    switcher.wait_for_h2_arm_sdk.return_value = waited
+    monkeypatch.setattr(replay, "keyboard", lambda: nullcontext(controls))
+    monkeypatch.setattr(replay, "arm_dynamics", Mock())
+    for name, attrs in (
+        ("unitree_sdk2py.core.channel", {"ChannelFactoryInitialize": Mock()}),
+        ("teleop.robot_control.robot_arm", {"H2_ArmController": arm}),
+        ("teleop.utils.motion_switcher", {"MotionSwitcher": lambda: switcher}),
+    ):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attrs))
+    args = SimpleNamespace(arm_only=True, speed=0.5, motion=True, network_interface="eth10")
+    replay.replay(args, replay.targets(episode, True), [100, 100.2])
+    assert controls.wait_for_start.call_count == starts
+    arm.assert_not_called()

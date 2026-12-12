@@ -538,7 +538,7 @@ Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against
 
 #### H2 controller mode
 
-Leave the whole-body controller active for physical H2 XR and replay. Both default to `--motion` and use `rt/arm_sdk`. They check the reported mode before arm control and never switch modes automatically. An active mode name alone cannot confirm WBC readiness. Only use `--debug` with a robot already prepared for low-level control. Other physical low-level XR paths also require the operator to prepare the mode.
+Leave the whole-body controller active for physical H2 XR and replay. Both default to `--motion` and use `rt/arm_sdk`. Before arm control they check the active controller and wait for H2 FSM 4 or 703. They never switch modes automatically. See the [operator procedure](QUICKSTART.md#what-happens-before-standby). Only use `--debug` with a robot already prepared for low-level control. Other physical low-level XR paths also require the operator to prepare the mode.
 
 H2 joystick locomotion and the two-stick damping shortcut require `--locomotion` with controller input. The default demo sends no joystick locomotion commands.
 

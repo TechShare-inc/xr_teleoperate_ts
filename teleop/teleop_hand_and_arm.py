@@ -379,7 +379,21 @@ if __name__ == '__main__':
             raise KeyboardInterrupt
 
         if not args.sim and (live_h2 or not args.motion):
-            active_mode = MotionSwitcher().require_mode(args.motion)
+            switcher = MotionSwitcher()
+            active_mode = switcher.require_mode(args.motion)
+            if live_h2 and args.motion:
+                def cancel_startup():
+                    if not STOP and wave is not None:
+                        wave.check()
+                    return STOP
+
+                waited = switcher.wait_for_h2_arm_sdk(cancel_startup)
+                if waited is None or STOP:
+                    raise KeyboardInterrupt
+                if waited is True:
+                    active_mode = switcher.require_mode(True)
+                    if missing := img_client.missing_streams():
+                        raise RuntimeError(f"No live camera frames from {', '.join(missing)}.")
             logger_mp.info(f"Unitree mode: {active_mode}. No controller switch requested.")
         if args.motion and args.input_mode == "controller" and (not live_h2 or args.locomotion):
             loco_wrapper = LocoClientWrapper()
