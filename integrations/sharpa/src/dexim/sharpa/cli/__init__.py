@@ -6,9 +6,12 @@ import importlib.util
 import json
 import math
 import os
+import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import asdict
+from ipaddress import IPv4Address
 from pathlib import Path
 
 import rich_click as click
@@ -241,7 +244,10 @@ def calibrate_neutral(config_path, output):
     "--report", default="/tmp/sharpa-teleop.json", type=click.Path(path_type=Path)
 )
 @click.option("--remote", is_flag=True, help="Wait in standby for remote control.")
-def teleop(config_path, seconds, report, remote):
+@click.option(
+    "--relay", type=IPv4Address, help="Register with Thor before opening the SDK."
+)
+def teleop(config_path, seconds, report, remote, relay):
     """Start one or two local MANUS-to-Wave controllers. Ctrl-C stops them."""
     if not math.isfinite(seconds):
         raise click.ClickException("seconds must be finite")
@@ -254,11 +260,15 @@ def teleop(config_path, seconds, report, remote):
     # oversized BLAS pools add scheduling jitter. Set before native imports.
     for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[name] = "1"
+    from dexim.sharpa.network import register
     from dexim.sharpa.teleop.runtime import run_teleop
 
     try:
-        result = run_teleop(configs, seconds=seconds, report_path=report, remote=remote)
-    except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
+        with (register(str(relay)) if relay else nullcontext()) as link:
+            result = run_teleop(
+                configs, seconds=seconds, report_path=report, remote=remote, link=link
+            )
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Stopped; motors disabled. Report: {report}")
     hand_reports = result.get("hands", {"": result})

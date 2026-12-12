@@ -1,5 +1,6 @@
 """Run the remote controller, XR client and mock Wave pair on loopback."""
 
+import json
 import socket
 import threading
 import time
@@ -26,6 +27,7 @@ def test_remote_session(tmp_path, monkeypatch):
             monkeypatch.setattr(module, "PORT", c.getsockname()[1])
     monkeypatch.setattr(remote, "BIND", local)
     monkeypatch.setattr(remote_wave, "BROADCAST", local)
+    monkeypatch.setattr(remote_wave, "registered_host", lambda: None)
     finished = threading.Event()
     failures = []
     original = remote.serve
@@ -96,3 +98,37 @@ def test_remote_session(tmp_path, monkeypatch):
         raise failures[0]
     assert report["disabled_acknowledged"]
     assert report["disconnected"]
+
+
+def test_relay_loss_stops_active_pair(tmp_path, monkeypatch):
+    configs = mock_pair(tmp_path, monkeypatch)
+    address = "127.0.0.2"
+    with socket.socket() as a, socket.socket() as b:
+        for config, sock in zip(configs, (a, b)):
+            sock.bind((address, 0))
+            config.data_endpoint = f"tcp://127.0.0.1:{sock.getsockname()[1]}"
+
+    def disconnect(prepared, nodes, control, check):
+        assert all(c.data_endpoint.startswith(f"tcp://{address}:") for c in prepared)
+        control.send_multipart([b"control", b"START"])
+        deadline = time.monotonic() + 5
+        while not all(node.active for node in nodes.values()):
+            check()
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        thor.close()
+        while time.monotonic() < deadline:
+            check()
+            time.sleep(0.01)
+        pytest.fail("Host kept running after the relay closed")
+
+    monkeypatch.setattr(remote, "serve", disconnect)
+    path = tmp_path / "relay-loss.json"
+    with socket.create_server(("127.0.0.1", 0)) as listener, socket.socket() as link:
+        link.bind((address, 0))
+        link.connect(listener.getsockname())
+        thor, _ = listener.accept()
+        with thor, pytest.raises(RuntimeError, match="Thor relay disconnected"):
+            runtime.run_teleop(configs, remote=True, report_path=path, link=link)
+    report = json.loads(path.read_text())
+    assert report["disabled_acknowledged"] and report["disconnected"]

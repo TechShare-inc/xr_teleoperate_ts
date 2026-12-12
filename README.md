@@ -494,7 +494,6 @@ Run from the repository root on the Host PC.
 ./ts_teleop setup --assets ~/wave-assets
 ./ts_teleop calibrate   # Skip when reusing matching glove and neutral captures
 ./ts_teleop check
-./ts_teleop network
 ```
 
 Setup creates a private Python environment and fills in missing files in `.local/teleop/` using the evaluated hand serials, glove IDs and profiles. Existing YAML, captures and `host.env` overrides take precedence. No environment activation is needed. Follow the [guided MANUS procedure](integrations/sharpa/README.md#guided-manus-calibration) for both gloves or select one with `./ts_teleop calibrate left` or `./ts_teleop calibrate right`. The optional check compares the pair and checks file paths without connecting to hardware.
@@ -519,12 +518,14 @@ Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against
 
 #### Ubuntu Wave host with Thor XR recording
 
-Run each command from the repository root in its own terminal. Leave the relay, Wave host and camera service open across XR sessions.
+Connect the Host PC by Wi-Fi to the router on the same `192.168.125.0/24` LAN as Thor's USB Ethernet adapter (`192.168.125.163`). Disable client isolation on this trusted robot LAN. The Host PC needs NetworkManager with permission to modify the active connection. Thor needs `ip` and `iptables`.
+
+Run each command from the repository root in its own terminal. Start the relay and Wave host in either order within 90 seconds. Leave them and the camera service open across XR sessions.
 
 | Machine | Command | Purpose |
 |---|---|---|
-| H2-Plus | `sudo ./ts_teleop relay HOST_PC_IP --configure` | Use the command printed by `network` to route the hardware traffic. |
-| Host PC | `./ts_teleop wave` | Prepare MANUS, Sharpa V4 and both Waves. Wait for “Wave ready” in disarmed standby. |
+| Thor | `sudo ./ts_teleop relay` | Wait for the Host PC and configure temporary forwarding for both hands. |
+| Host PC | `./ts_teleop wave` | Set up the routes, register with Thor, then prepare MANUS, Sharpa V4 and both Waves. Wait for “Wave ready” in disarmed standby. |
 | Thor | `./ts_teleop camera` | Start the head and wrist cameras. Wait for all three to report ready. |
 | Thor | `./ts_teleop xr --record` | Discover the host, initialize XR and enable recording. Omit `--record` for tracking alone. |
 
@@ -532,15 +533,15 @@ Press **r** on Thor to start both hands and wrist tracking. XR waits for both ha
 
 Thor owns the session, arm IK, cameras and dataset. Use XR controllers for wrist tracking by default or `--input-mode hand` for optical hand tracking. The Host PC keeps the glove-to-hand loop local. It acknowledges episode boundaries and streams joint measurements and accepted targets. Only Thor writes the episode.
 
-Use a **trusted, isolated robot network**. The service has no authentication or encryption. Anyone with access to the control port can request motion when idle. Restrict access to Thor. Remote mode listens on all interfaces. Discovery uses UDP 5578, session control uses TCP 5578, and telemetry uses TCP 5556 and 5557 by default. Thor needs `pyzmq` and `msgpack` in its XR environment. Synchronize both clocks for recording and replay.
+Thor learns the Host PC address from a TCP registration on port 5579. XR queries the local relay over loopback, checks the registered service over UDP 5578, then connects directly for control on TCP 5578 and telemetry on TCP 5556 and 5557. The service binds to the Host PC address used to reach Thor. Keep this LAN isolated and restrict access to these peers. Registration and control are unauthenticated. Thor needs `pyzmq` and `msgpack` in its XR environment. Synchronize the clocks for recording and replay.
 
-If broadcast is blocked or multiple hosts answer, select the Host PC directly, for example `./ts_teleop xr --record --host 192.168.125.103`. Thor must be able to reach the Host PC over TCP. The [hardware relay](integrations/sharpa/H2-plus-wave-network.md) forwards Wave device traffic separately. After DHCP changes, rerun `network` and restart the relay with the new IP.
+After a DHCP change, stop the old Wave process and rerun `./ts_teleop wave`, then restart XR. The automatic relay stays running and accepts the new address. A second Host PC cannot replace a live registration. Use `./ts_teleop xr --host IP` to select an already running service directly. See [manual networking and rollback](integrations/sharpa/H2-plus-wave-network.md).
 
 A lost XR heartbeat for one second returns the hands to standby. Restart XR and explicitly start a new session. A hardware or MANUS fault can end the host process. Check its printed report under `.local/teleop/runs/` before restarting. A recording failure alone leaves tracking available.
 
 #### Two Wave hands on the Host PC
 
-For custom installations set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, `WAVE_RIGHT_CONFIG` and any SDK library variables in the operator-owned Bash file `.local/teleop/host.env`. Set `WAVE_H2_IP=192.168.125.163` to check routes and Wave control ports at launch. Use the same SDK installation for both hands. Each site YAML needs a unique node ID and a distinct TCP publisher port with `bind_data: true`. The host advertises the configured ports and node IDs to Thor without changing the YAML.
+For custom installations set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, `WAVE_RIGHT_CONFIG` and any SDK library variables in the operator-owned Bash file `.local/teleop/host.env`. The default Thor gateway is `192.168.125.163`. For a different address set `WAVE_H2_IP` on the Host PC and pass the same value to the relay on Thor. Use the same SDK installation for both hands. Each site YAML needs a unique node ID and a distinct TCP publisher port with `bind_data: true`. The host advertises the configured ports and node IDs to Thor without changing the YAML.
 
 For independent evaluation, `./ts_teleop wave --standalone 30` **starts motion automatically** when ready and stops after 30 seconds. Omit the duration to run until Ctrl-C. This mode keeps the original telemetry bindings and ignores XR commands. For telemetry-only recording from independently operated publishers, pass explicit `--wave-endpoint` and/or `--wave-right-endpoint` options to `./ts_teleop xr --record`. XR then has no hand lifecycle control.
 

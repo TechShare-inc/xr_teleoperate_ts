@@ -8,6 +8,7 @@ import math
 import multiprocessing as mp
 import os
 import queue
+import select
 import subprocess
 import sys
 import tempfile
@@ -73,7 +74,7 @@ def _prepare_configs(config):
     return configs
 
 
-def run_teleop(config, *, seconds=0, report_path, remote=False):
+def run_teleop(config, *, seconds=0, report_path, remote=False, link=None):
     if not math.isfinite(seconds) or seconds < 0 or seconds > 86400:
         raise ValueError("seconds must be 0 (until Ctrl-C) or at most 86400")
     configs = _prepare_configs(config)
@@ -82,7 +83,10 @@ def run_teleop(config, *, seconds=0, report_path, remote=False):
             raise ValueError("--seconds is only available for standalone teleop")
         from dexim.sharpa.teleop.remote import expose_telemetry
 
-        expose_telemetry(configs)
+        if link is None:
+            expose_telemetry(configs)
+        else:
+            expose_telemetry(configs, bind=link.getsockname()[0])
     devices = []
     for member in configs:
         _, profile = load_hardware_profile(
@@ -103,10 +107,10 @@ def run_teleop(config, *, seconds=0, report_path, remote=False):
         else nullcontext()
     )
     with session as sdk_session:
-        return _run(configs, devices, sdk_session, seconds, report_path, remote)
+        return _run(configs, devices, sdk_session, seconds, report_path, remote, link)
 
 
-def _run(configs, devices, sdk_session, seconds, report_path, remote):
+def _run(configs, devices, sdk_session, seconds, report_path, remote, link):
     single = len(configs) == 1
     by_side = {config.sharpa.side: config for config in configs}
     sides_by_id = {config.node_id: side for side, config in by_side.items()}
@@ -177,6 +181,8 @@ def _run(configs, devices, sdk_session, seconds, report_path, remote):
 
     def check_nodes():
         nonlocal subscriptions
+        if link is not None and select.select([link], [], [], 0)[0]:
+            raise RuntimeError("Thor relay disconnected. Restart the Wave service.")
         collect_nodes()
         while control.poll(0):
             subscriptions += {b"\x01control": 1, b"\x00control": -1}.get(

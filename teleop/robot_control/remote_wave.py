@@ -7,25 +7,68 @@ from ipaddress import IPv4Address
 import msgpack
 import zmq
 
-PORT = 5578
-BROADCAST = "255.255.255.255"
+from integrations.sharpa.src.dexim.sharpa.network import (
+    ADVERTISE,
+    DISCOVER,
+    LOOKUP,
+    PORT,
+    RELAY_PORT,
+)
+
+BROADCAST = "192.168.125.255"
 
 
-def discover():
+def registered_host():
+    """None means no local relay. An empty string means it is waiting."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as local:
+        local.settimeout(0.15)
+        local.connect(("127.0.0.1", RELAY_PORT))
+        local.send(LOOKUP)
+        try:
+            result = local.recv(64)
+        except ConnectionRefusedError:
+            return None
+        except TimeoutError:
+            # The relay can be busy installing SNAT rules for a new peer.
+            return ""
+        return "" if result == b"waiting" else str(IPv4Address(result.decode()))
+
+
+def discover(cancelled=None):
     hosts = set()
+    target = registered_host()
+    managed = target is not None
+    if managed:
+        print("Waiting for the registered Wave service on Thor's relay...", flush=True)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        for _ in range(3):
-            udp.sendto(b"xr-wave-v1?", (BROADCAST, PORT))
-            deadline = time.monotonic() + 0.35
-            while time.monotonic() < deadline:
-                udp.settimeout(max(0.001, deadline - time.monotonic()))
-                try:
-                    data, (host, port) = udp.recvfrom(128)
-                except TimeoutError:
-                    break
-                if data == b"xr-wave-v1!" and port == PORT:
-                    hosts.add(host)
+        # Registration precedes the SDK. Only the ready service answers.
+        deadline = time.monotonic() + (90 if managed else 1.05)
+        while time.monotonic() < deadline:
+            if cancelled and cancelled():
+                raise KeyboardInterrupt
+            if managed and not target:
+                time.sleep(0.35)
+            else:
+                udp.sendto(DISCOVER, (target or BROADCAST, PORT))
+                until = time.monotonic() + 0.35
+                while time.monotonic() < until:
+                    udp.settimeout(max(0.001, until - time.monotonic()))
+                    try:
+                        data, (host, port) = udp.recvfrom(128)
+                    except TimeoutError:
+                        break
+                    if data == ADVERTISE and port == PORT:
+                        if host == target:
+                            return host
+                        if not managed:
+                            hosts.add(host)
+            if managed:
+                target = registered_host()
+    if managed:
+        raise RuntimeError(
+            "Wave host not ready. Check ./ts_teleop wave on the Host PC."
+        )
     if len(hosts) != 1:
         raise RuntimeError(
             f"Found {len(hosts)} Wave hosts. Start ./ts_teleop wave or specify --host IP"
@@ -34,8 +77,8 @@ def discover():
 
 
 class RemoteWaveController:
-    def __init__(self, host=None):
-        host = IPv4Address(host or discover())
+    def __init__(self, host=None, cancelled=None):
+        host = IPv4Address(host or discover(cancelled))
         self.socket = zmq.Context.instance().socket(zmq.DEALER)
         self.socket.linger = 0
         self.socket.reconnect_ivl = -1

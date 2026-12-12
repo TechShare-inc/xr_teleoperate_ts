@@ -7,15 +7,15 @@ import time
 import msgpack
 import zmq
 
-PORT = 5578
+from dexim.sharpa.network import ADVERTISE, DISCOVER, PORT
+
 BIND = "*"
-DISCOVER = b"xr-wave-v1?"
-ADVERTISE = b"xr-wave-v1!"
 TIMEOUT = 1.0
 
 
-def expose_telemetry(configs):
+def expose_telemetry(configs, *, bind=None):
     """Use the site's ports without rewriting its standalone loopback settings."""
+    bind = bind or BIND
     ports = set()
     for config in configs:
         endpoint = config.data_endpoint
@@ -25,7 +25,7 @@ def expose_telemetry(configs):
         if port in ports or port == PORT or not 0 < port <= 65535:
             raise ValueError("remote Wave requires distinct, valid TCP ports")
         ports.add(port)
-        config.data_endpoint = f"tcp://{BIND}:{port}"
+        config.data_endpoint = f"tcp://{bind}:{port}"
     if len(ports) != 2:
         raise ValueError("remote Wave requires both hands")
 
@@ -128,17 +128,18 @@ class Session:
 
 
 def serve(configs, nodes, control, check_nodes):
+    bind = configs[0].data_endpoint.split("://")[1].rsplit(":", 1)[0]
     session = Session(configs, nodes, control, check_nodes)
     ctx = zmq.Context.instance()
     with (
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
         ctx.socket(zmq.ROUTER) as router,
     ):
-        udp.bind(("" if BIND == "*" else BIND, PORT))
+        udp.bind(("" if bind == "*" else bind, PORT))
         udp.setblocking(False)
         router.linger = 0
         router.maxmsgsize = 8192
-        router.bind(f"tcp://{BIND}:{PORT}")
+        router.bind(f"tcp://{bind}:{PORT}")
         print(f"Wave ready on port {PORT}. Waiting for XR.", flush=True)
         while True:
             session.check()

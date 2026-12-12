@@ -132,7 +132,8 @@ def test_episode_creation_failure_keeps_arm_control(xr):
 def test_remote_start_without_recording(xr):
     remote = xr.controller.return_value
     assert xr.run(record=False, remote=True) == 0
-    xr.controller.assert_called_once_with(host="192.168.125.103")
+    xr.controller.assert_called_once()
+    assert xr.controller.call_args.kwargs["host"] == "192.168.125.103"
     assert [c[0] for c in remote.method_calls] == ["tick", "start", "tick", "close"]
     xr.telemetry.assert_not_called()
 

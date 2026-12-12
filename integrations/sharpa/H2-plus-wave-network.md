@@ -1,6 +1,6 @@
 # H2-Plus routing for Sharpa Wave
 
-On December 10, 2026, we tested the Host PC over Wi-Fi with the H2-Plus between it and the two Wave subnets. The Host PC runs MANUS, controls the Wave, and publishes joint telemetry. The H2-Plus forwards Wave network traffic. Thor's XR recorder can stay closed during setup and control.
+The router connects the Host PC over Wi-Fi and Thor over USB Ethernet. Thor runs the relay, XR and cameras. The Host PC runs MANUS and the Wave SDK. The addresses below come from the hardware evaluation. Automatic registration has been tested on loopback.
 
 | Device | Address | Interface or UDP ports |
 | --- | --- | --- |
@@ -11,19 +11,22 @@ On December 10, 2026, we tested the Host PC over Wi-Fi with the H2-Plus between 
 | Right Wave | `192.168.123.20` | Discovery `54321`, joint feedback `50010` |
 | Left Wave | `192.168.124.10` | Discovery `54321`, joint feedback `50000` |
 
-The relay forwards UDP discovery and joint feedback. TCP control on port `59999` also needs IP forwarding on the H2-Plus, source NAT for the current Host PC IP, and two Host PC routes. A DHCP address change requires restarting the relay with the new address.
+## Automatic setup
 
-## Apply the temporary setup
+Run `sudo ./ts_teleop relay` on Thor and `./ts_teleop wave` on the Host PC. The processes can start in either order. The host waits up to 90 seconds for Thor. Use the [XR launch instructions](../../README.md#ubuntu-wave-host-with-thor-xr-recording) once the cameras and service are ready.
 
-Run `./ts_teleop network` on the **Host PC**. The launcher finds the Wi-Fi interface and source IP from the route to the H2-Plus, adds any missing routes to the active NetworkManager connection, and prints the relay command with the current IP. Pass the H2-Plus IP as an argument if it differs from `192.168.125.163`.
+1. The Host PC finds the interface and source address for Thor. It adds missing /32 routes for the hands through Thor with `nmcli device modify`. These routes last for the active NetworkManager connection.
+2. The host connects to Thor's USB Ethernet address on TCP 5579. The relay accepts one registration from that /24 and uses the connection's source address. It configures temporary forwarding and per-hand SNAT before acknowledging. The host checks both hand TCP ports (59999) before starting the SDK.
+3. The relay forwards device UDP packets to that host. XR learns the address from the relay via UDP 5579 on loopback and probes the ready service directly on UDP 5578. Control and telemetry stay between XR and the Host PC.
+4. Exiting XR leaves the Wave service in standby. Stopping the host releases its registration and rolls back the relay's temporary SNAT and forwarding changes. Stop the host before shutting down the relay. Losing the relay ends the Wave session.
 
-On the **H2-Plus**, stop any previous relay and run the printed command. It uses the H2-Plus routes to identify the three interfaces and the source NAT addresses. Leave it running while using the Waves.
+If the Host PC address changes, rerun `./ts_teleop wave` and restart XR. After an abrupt Wi-Fi loss allow a few seconds for TCP keepalive to release the old registration. No motion resumes automatically. To override Thor's address, set `WAVE_H2_IP` in the Host PC's `.local/teleop/host.env` and use `sudo WAVE_H2_IP=ADDRESS ./ts_teleop relay` on Thor.
 
-```bash
-sudo ./ts_teleop relay HOST_PC_IP --configure
-```
+### Manual overrides
 
-Set `WAVE_H2_IP=192.168.125.163` in the Host PC's `.local/teleop/host.env` to check both routes and TCP control ports before live startup. After a Wi-Fi reconnect, rerun `ts_teleop network` and restart the H2-Plus relay if its destination address changed. [Two-hand launch and recording](../../README.md#two-wave-hands-on-the-host-pc)
+- `./ts_teleop network` on the Host PC prepares the routes and prints the pinned relay command. Use `sudo ./ts_teleop relay HOST_PC_IP --configure` on Thor to pin a Host PC until relay exit. Omit `--configure` if forwarding is already set up.
+- `./ts_teleop wave --manual-network` skips registration and route setup for a separately managed network. This mode binds the service to all interfaces. Use only on an isolated LAN.
+- Without a local relay, XR tries directed broadcast on `192.168.125.255`. Use `./ts_teleop xr --host HOST_PC_IP` or the replay command's `--host` option to bypass discovery. These options do not set up hardware routing.
 
 ## Manual setup
 

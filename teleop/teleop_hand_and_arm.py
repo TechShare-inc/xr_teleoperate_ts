@@ -227,7 +227,7 @@ if __name__ == '__main__':
         
         if args.wave_remote:
             from teleop.robot_control.remote_wave import RemoteWaveController
-            remote_wave = RemoteWaveController(host=args.wave_host)
+            remote_wave = RemoteWaveController(host=args.wave_host, cancelled=lambda: STOP)
             if args.record:
                 wave_endpoints = remote_wave.endpoints
                 args.wave_endpoint, args.wave_node_id = wave_endpoints["left"]

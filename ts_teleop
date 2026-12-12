@@ -16,14 +16,14 @@ Usage: ./ts_teleop COMMAND
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
   calibrate-neutral [left|right]
                          Capture only neutral alignment (also for legacy or remote).
-  wave                   Wait for Thor to start and stop both Waves.
+  wave                   Register with Thor and wait for XR.
+  wave --manual-network  Skip registration on a manually routed network.
   wave --standalone [SECONDS]
                          Start both Waves locally until Ctrl-C or timeout.
   check                 Validate the Host PC configuration files without motion.
   network [H2_IP]        Add temporary Host PC routes and show its current Wi-Fi IP.
-  relay HOST_PC_IP [--configure]
-                         Forward Wave feedback on H2-Plus. Run with sudo.
-                         --configure also sets up forwarding and SNAT until relay exit.
+  relay                  On Thor, wait for a Host PC and configure routing. Use sudo.
+  relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start the TeleImager camera service on Thor.
   xr [--host IP] [--record] [XR OPTIONS]
                          Control both hands from Thor. Discovers the host by default.
@@ -81,13 +81,18 @@ case "${1:-help}" in
         action="$1"
         shift
         if [[ "$action" == wave ]]; then
+            network=(--relay "${WAVE_H2_IP:-192.168.125.163}")
+            if [[ "${1:-}" == --manual-network ]]; then
+                shift
+                network=()
+            fi
             mode=(--remote)
             if [[ "${1:-}" == --standalone ]]; then
                 shift
                 (( $# <= 1 )) || fail "Usage: ./ts_teleop wave --standalone [SECONDS]"
                 mode=(--seconds "${1:-0}")
             elif (( $# )); then
-                fail "Usage: ./ts_teleop wave [--standalone [SECONDS]]"
+                fail "Usage: ./ts_teleop wave [--manual-network] [--standalone [SECONDS]]"
             fi
         fi
         (( $# <= 1 )) || fail "Usage: ./ts_teleop $action"
@@ -136,9 +141,6 @@ from dexim.sharpa.node.config import load_config
 print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
             export LD_LIBRARY_PATH="$sdk_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         fi
-        if [[ -n "${WAVE_H2_IP:-}" ]]; then
-            python3 "$repo_dir/integrations/sharpa/tools/wave_network.py" "$WAVE_H2_IP"
-        fi
         wave_cli="$(command -v -- "$wave_cli")"
         left_config="$(realpath -- "$left_config")"
         right_config="$(realpath -- "$right_config")"
@@ -156,19 +158,22 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         printf 'Press Ctrl-C to stop.\nSession report %s/report.json\n' "$run_dir"
         cd -- "$run_dir"
         exec "$wave_cli" teleop --config "$left_config" --config "$right_config" \
-            "${mode[@]}" --report "$run_dir/report.json"
+            "${network[@]}" "${mode[@]}" --report "$run_dir/report.json"
         ;;
     network)
         (( $# <= 2 )) || fail "Usage: ./ts_teleop network [H2_IP]"
-        exec python3 "$repo_dir/integrations/sharpa/tools/wave_network.py" \
+        exec python3 "$repo_dir/integrations/sharpa/src/dexim/sharpa/network.py" \
             "${2:-${WAVE_H2_IP:-192.168.125.163}}" --configure
         ;;
     relay)
-        (( $# >= 2 && $# <= 3 )) && [[ "${3:---configure}" == --configure ]] ||
-            fail "Usage: sudo ./ts_teleop relay HOST_PC_IP [--configure]"
-        host_ip="$2"
-        shift 2
-        exec python3 "$repo_dir/integrations/sharpa/tools/relay_wave_udp.py" --host "$host_ip" "$@"
+        shift
+        args=()
+        if (( $# )); then
+            (( $# <= 2 )) && [[ "${2:---configure}" == --configure ]] ||
+                fail "Usage: sudo ./ts_teleop relay [HOST_PC_IP [--configure]]"
+            args=(--host "$@")
+        fi
+        exec python3 "$tools_dir/relay_wave_udp.py" --gateway "${WAVE_H2_IP:-192.168.125.163}" "${args[@]}"
         ;;
     camera)
         shift

@@ -45,6 +45,9 @@ def test_host_waits_for_thor_unless_standalone(launch):
     cwd, args = launch("wave")
     assert args[0] == "teleop" and args.count("--config") == 2
     assert "--remote" in args and "--seconds" not in args
+    assert args[args.index("--relay") + 1] == "192.168.125.163"
+    _, manual = launch("wave", "--manual-network")
+    assert "--relay" not in manual and "--remote" in manual
     assert args[-2:] == ["--report", str(cwd / "report.json")]
     _, args = launch("wave", "--standalone", "12")
     assert "--remote" not in args and args[-4:-2] == ["--seconds", "12"]
