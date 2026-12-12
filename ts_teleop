@@ -20,6 +20,8 @@ Usage: ./ts_teleop COMMAND
   wave --manual-network  Skip registration on a manually routed network.
   wave --standalone [SECONDS]
                          Start both Waves locally until Ctrl-C or timeout.
+  package                Build an internal Host PC archive from the current commit.
+  doctor                 Check Host PC tools, config, MANUS USB and Thor connectivity.
   check                 Validate the Host PC configuration files without motion.
   network [H2_IP]        Add temporary Host PC routes and show its current Wi-Fi IP.
   relay                  On Thor, wait for a Host PC and configure routing. Use sudo.
@@ -40,7 +42,7 @@ fail() {
 }
 
 case "${1:-}" in
-    wave|check|calibrate|calibrate-neutral|network)
+    wave|doctor|check|calibrate|calibrate-neutral|network)
         if [[ -f "$site_dir/host.env" ]]; then
             # This is an optional, operator-owned Bash settings file.
             source "$site_dir/host.env"
@@ -49,6 +51,10 @@ case "${1:-}" in
 esac
 
 case "${1:-help}" in
+    package)
+        (( $# == 1 )) || fail "Usage: ./ts_teleop package"
+        exec bash "$tools_dir/package_wave.sh"
+        ;;
     setup)
         shift
         umask 077
@@ -88,7 +94,7 @@ case "${1:-help}" in
         "$venv/bin/python" "$tools_dir/wave_site.py" "$site_dir" "$assets"
         echo "Existing site files and host.env overrides are preserved. For first use run ./ts_teleop calibrate, then ./ts_teleop check."
         ;;
-    wave|check|calibrate|calibrate-neutral)
+    wave|doctor|check|calibrate|calibrate-neutral)
         action="$1"
         shift
         if [[ "$action" == wave ]]; then
@@ -107,8 +113,8 @@ case "${1:-help}" in
             fi
         fi
         (( $# <= 1 )) || fail "Usage: ./ts_teleop $action"
-        if [[ "$action" == check && $# != 0 ]]; then
-            fail "Usage: ./ts_teleop check"
+        if [[ ( "$action" == check || "$action" == doctor ) && $# != 0 ]]; then
+            fail "Usage: ./ts_teleop $action"
         fi
         wave_cli="${WAVE_CLI:-dexim-sharpa}"
         if [[ -z "${WAVE_CLI:-}" && -x "$venv/bin/dexim-sharpa" ]]; then
@@ -116,6 +122,10 @@ case "${1:-help}" in
         fi
         left_config="${WAVE_LEFT_CONFIG:-$site_dir/left.yaml}"
         right_config="${WAVE_RIGHT_CONFIG:-$site_dir/right.yaml}"
+        if [[ "$action" == doctor ]]; then
+            exec python3 "$tools_dir/wave_doctor.py" "${WAVE_H2_IP:-192.168.125.163}" \
+                "$wave_cli" "$left_config" "$right_config"
+        fi
         command -v -- "$wave_cli" >/dev/null ||
             fail "dexim-sharpa was not found. Activate the Wave environment or set WAVE_CLI in $site_dir/host.env."
         configs=("$left_config" "$right_config")

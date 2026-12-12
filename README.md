@@ -12,6 +12,8 @@
 </div>
 
 
+**H2-Plus with Sharpa Wave** · [Operator quick start](QUICKSTART.md)
+
 # 📺 Video Demo
 
 <p align="center">
@@ -477,7 +479,9 @@ For a G1-29 equipped with internally wired Dex1 grippers, use `--arm G1_29 --ee 
 
 For the evaluated H2-Plus and two Wave hands, use an Ubuntu x86-64 Host PC with Git, curl, either uv or Python 3.10 with venv support, and Git access to TechShare's Dexim Core and CLI Common. Connect the MANUS dongle and license key and complete the [MANUS Linux USB and licensing setup](integrations/sharpa/README.md#official-manus-sdk-on-linux).
 
-Run these commands on the Host PC with internet access for setup.
+For an internal handoff, a maintainer with Git access can run `./ts_teleop package` in the repository. Give the resulting `.local/teleop/ts-wave-host-<commit>.tar.gz` only to colleagues authorized to use Dexim. It contains the committed Host PC code and pinned Dexim wheels. It excludes SDK downloads, local configuration, captures and recordings. Follow the [operator quick start](QUICKSTART.md) to use the archive without Git credentials.
+
+For a source checkout, run these commands on the Host PC with internet access for setup.
 
 ```bash
 git clone -b feature/manus-sharpa-remote https://github.com/TechShare-inc/xr_teleoperate_ts.git
