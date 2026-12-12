@@ -15,7 +15,8 @@ def test_usb_device_permissions(tmp_path, monkeypatch):
         doctor.usb_access(device.parent, tmp_path)
     for key, value in (("idVendor", "3325"), ("busnum", "1"), ("devnum", "7")):
         (device / key).write_text(value)
-    raw = device / "1-2:1.0/0003:3325:1234.0001/hidraw/hidraw5"
+    (device / "idProduct").write_text("0049")
+    raw = device / "1-2:1.0/0003:3325:0049.0001/hidraw/hidraw5"
     raw.mkdir(parents=True)
     usb = tmp_path / "bus/usb/001/007"
     usb.parent.mkdir(parents=True)
@@ -23,7 +24,27 @@ def test_usb_device_permissions(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="hidraw5"):
         doctor.usb_access(device.parent, tmp_path)
     (tmp_path / "hidraw5").touch()
-    assert "accessible" in doctor.usb_access(device.parent, tmp_path)
+    assert "access confirmed" in doctor.usb_access(device.parent, tmp_path)
+
+
+def test_manus_nordic_transceiver_uses_usb_node(tmp_path, monkeypatch):
+    monkeypatch.delenv("SHARPA_MANUS_CORE_IP", raising=False)
+    device = tmp_path / "usb/5-1.3"
+    (device / "5-1.3:1.0/0003:1915:83FD.0020/hidraw/hidraw1").mkdir(parents=True)
+    for key, value in (("idVendor", "1915"), ("busnum", "5"), ("devnum", "9")):
+        (device / key).write_text(value)
+    product = device / "idProduct"
+    product.write_text("1234")
+    with pytest.raises(ValueError, match="receiver"):
+        doctor.usb_access(device.parent, tmp_path)
+    product.write_text("83fd")
+    with pytest.raises(ValueError, match="005/009"):
+        doctor.usb_access(device.parent, tmp_path)
+    usb = tmp_path / "bus/usb/005/009"
+    usb.parent.mkdir(parents=True)
+    usb.touch()
+    with pytest.raises(ValueError, match="3325:0049"):
+        doctor.usb_access(device.parent, tmp_path)
 
 
 def test_doctor_never_registers(monkeypatch):
