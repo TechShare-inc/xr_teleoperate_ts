@@ -532,6 +532,32 @@ The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates
 
 Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
 
+#### Direct XR control of Sharpa on H2
+
+With the Thor XR environment set up, run `./ts_teleop xr --ee sharpa --record`.
+To run a qualified local MANUS configuration instead, use
+`./ts_teleop xr --wave-config /path/to/left.yaml --wave-python /path/to/wave/bin/python --record`.
+The XR session starts the local service's tracking on `r` and closes it on exit.
+
+
+Run from `teleop/` on the robot. This mode connects the local Wave SDK to the left and right hands using the bundled profiles in `integrations/sharpa/examples/`. It uses the XR input selected by `--input-mode` and does not require a glove SDK or the Wave host launcher.
+
+```bash
+python teleop_hand_and_arm.py --arm=H2 --input-mode=controller \
+  --img-server-ip=192.168.125.163 --record --headless \
+  --network-interface=eth10 --ee=sharpa
+```
+
+In `controller` mode, pull each trigger to curl the corresponding hand and release it to open. In `hand` mode, the tracked finger bends drive the corresponding Wave flexion joints. The other axes retain their initial positions. Press `r` to start, `s` to toggle recording, and `q` to stop. Recording includes the measured and SDK-accepted 22-joint positions per enabled hand in radians.
+
+Install Wave SDK 5.1.0 for the robot's architecture under `/opt/sharpa-wave-sdk`. The launcher uses the bundled Sharpa Python environment when present, otherwise it uses the XR interpreter. If the Wave packages are installed in a separate environment, specify its executable with `--wave-python`. Use `--sharpa-sdk-root` to override the SDK path or `--sharpa-side=left` or `--sharpa-side=right` for a single hand. The bundled profiles identify the expected devices and firmware versions.
+
+To install the Python dependencies for direct XR control, activate a Python 3.10 Conda environment and run this from the repository root. The setup flag skips installation of the glove binding. The runtime command above uses hardware unless `--sim` is supplied.
+
+```bash
+python integrations/sharpa/tools/setup_wave.py --mock
+```
+
 #### Ubuntu Wave host with Thor XR recording
 
 Connect the Host PC by Wi-Fi to the router on the same `192.168.125.0/24` LAN as Thor's USB Ethernet adapter (`192.168.125.163`). Disable client isolation on this trusted robot LAN. The Host PC needs NetworkManager with permission to modify the active connection. Thor needs `ip` and `iptables`.

@@ -245,6 +245,7 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         if [[ -n "${TS_THOR_IP:-}" ]]; then options+=(--img-server-ip "$TS_THOR_IP"); fi
         shift
         remote=(--wave-remote)
+        end_effector=sharpa_wave
         while (( $# )); do
             case "$1" in
                 --host)
@@ -252,7 +253,13 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
                     options+=(--wave-host "$2")
                     shift
                     ;;
-                --wave-endpoint|--wave-right-endpoint|--wave-endpoint=*|--wave-right-endpoint=*)
+                --ee)
+                    [[ -n "${2:-}" && "$2" != -* ]] || fail "Missing value for --ee"
+                    end_effector="$2"
+                    shift
+                    ;;
+                --ee=*) end_effector="${1#*=}" ;;
+                --wave-endpoint|--wave-right-endpoint|--wave-endpoint=*|--wave-right-endpoint=*|--wave-config|--wave-config=*)
                     remote=()
                     options+=("$1")
                     ;;
@@ -260,9 +267,10 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
             esac
             shift
         done
+        if [[ "$end_effector" != sharpa_wave ]]; then remote=(); fi
         cd -- "$repo_dir/teleop"
         exec "${WAVE_XR_PYTHON:-python3}" teleop_hand_and_arm.py \
-            --arm H2 --ee sharpa_wave "${remote[@]}" "${options[@]}"
+            --arm H2 --ee "$end_effector" "${remote[@]}" "${options[@]}"
         ;;
     help|-h|--help)
         usage
