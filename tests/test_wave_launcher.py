@@ -106,3 +106,15 @@ def test_wave_status_uses_both_configs_without_starting_control(launch):
     _, args = launch("wave-status", "--manual-network")
     assert "--relay" not in args
     launch("wave-status", "--standalone", status=2)
+
+
+def test_camera_recover_dispatches_without_forwarding_to_teleimager(launch, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "__init__.py").touch()
+    (tools / "camera_recover.py").write_text(
+        'import json, os, sys\nprint(json.dumps([os.getcwd(), "recover", *sys.argv[1:]]))\n'
+    )
+    assert launch("camera", "recover") == (tmp_path, ["recover"])
+    launch("camera", "recover", "--invalid", status=2)
+    assert launch("camera", "--check")[1] == ["-m", "teleimager.image_server", "--check"]

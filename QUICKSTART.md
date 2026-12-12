@@ -83,6 +83,15 @@ For low-level testing only, `--debug` requires the operator to have already sele
 
 On Jetson the camera process uses the available CPU cores by default. For camera troubleshooting run `./ts_teleop camera` separately. A GStreamer timeout reports the affected camera and wrist warmup progress. Use `./ts_teleop camera --affinity` to test the previous CPU 0–2 setting.
 
+### Recover a stalled head camera
+
+Stop XR and camera applications first. Check with other operators because restarting Argus affects every camera client on Thor. Run these commands as your normal user.
+
+- `./ts_teleop camera --check` tests capture once without restarting anything. It waits for a usable frame from every enabled camera, including wrist warmup, then closes the cameras. It does not start XR or stream video.
+- `./ts_teleop camera recover` checks the camera service port, Argus socket connections and video device owners. If clear, it uses sudo to restart `nvargus-daemon` and runs the same capture check. It leaves camera applications stopped.
+
+If recovery reports an active client, close it normally. If the daemon restarts but capture fails, review the printed Argus journal and check `sudo journalctl -k -b --since "5 minutes ago" --no-pager` for capture or sensor errors. Keep XR stopped until capture passes. A successful capture check verifies startup only.
+
 ### Thor keyboard controls
 
 For remote MANUS, update both machines and restart the Host PC Wave service before using the new controls. Launching XR moves the H2 arms to standby. Keep clear of the robot.

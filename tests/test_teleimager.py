@@ -150,13 +150,15 @@ def test_missing_camera_streams(client):
     assert camera.missing_streams() == ["left_wrist_camera"]
 
 
-def test_wrist_timeout_includes_warmup_progress(client):
+def test_wrist_timeout_includes_warmup_progress(client, monkeypatch):
     from unittest.mock import Mock
 
     pytest.importorskip("aiortc")
     from teleimager.image_server import GStreamerCamera, ImageServer
 
     camera = Mock(spec=GStreamerCamera)
+    from teleimager import image_server
+    monkeypatch.setattr(image_server, "time", Mock(monotonic=Mock(side_effect=[0, 0, 15])))
     camera._warmup_total, camera._warmup_frames = 90, 19
     camera.wait_until_ready.return_value = False
     server = ImageServer.__new__(ImageServer)
@@ -168,5 +170,42 @@ def test_wrist_timeout_includes_warmup_progress(client):
     server._clean_up = Mock()
     with pytest.raises(RuntimeError, match="left_wrist_camera.*15s.*71/90"):
         server.start()
-    camera.wait_until_ready.assert_called_once_with(timeout=15.0)
+    camera.wait_until_ready.assert_called_once_with(timeout=0.1)
     server._clean_up.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["interrupt", "fault", "check"])
+def test_camera_startup_without_publishers(client, action):
+    from unittest.mock import Mock
+
+    pytest.importorskip("aiortc")
+    from teleimager.image_server import ImageServer
+
+    server = ImageServer.__new__(ImageServer)
+    camera = Mock()
+    camera.get_fps.return_value = 30
+    server._cameras = {"head_camera": camera}
+    server._isaacsim_enable = False
+    server._publisher_threads = []
+    server._stop_event = threading.Event()
+    server._start_publishers = Mock()
+    server._clean_up = Mock()
+    if action == "fault":
+        camera._update_frame.side_effect = RuntimeError("No frames received for head_camera")
+        camera.wait_until_ready.side_effect = lambda timeout: server._stop_event.wait(timeout)
+        with pytest.raises(RuntimeError, match="No frames received for head_camera"):
+            server.start()
+    else:
+        if action == "interrupt":
+            camera.wait_until_ready.side_effect = lambda timeout: server.stop()
+            assert not server.start()
+        else:
+            camera.wait_until_ready.return_value = True
+            assert server.start(check_only=True)
+            server.stop()
+        server.wait()
+    for thread in server._publisher_threads:
+        thread.join(1)
+        assert not thread.is_alive()
+    server._clean_up.assert_called_once()
+    server._start_publishers.assert_not_called()

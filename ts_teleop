@@ -30,7 +30,8 @@ Usage: ./ts_teleop COMMAND
   network [H2_IP]        Add temporary Host PC routes and show its current Wi-Fi IP.
   relay                  On Thor, wait for a Host PC and configure routing. Use sudo.
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
-  camera [OPTIONS]       Start the TeleImager camera service on Thor.
+  camera [OPTIONS]       Start TeleImager on Thor. --check tests capture then exits.
+  camera recover         Check for camera users, restart Argus and test capture.
   xr [--host IP] [--record] [XR OPTIONS]
                          Move H2 arms to standby on launch. Press Space to track.
   check-recording        Test three-camera recording on Thor without robot control.
@@ -248,6 +249,10 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
     camera)
         shift
         cd -- "$repo_dir"
+        if [[ "${1:-}" == recover ]]; then
+            (( $# == 1 )) || fail "Usage: ./ts_teleop camera recover"
+            exec /usr/bin/python3 -m tools.camera_recover
+        fi
         camera_python="$site_dir/camera/bin/python"
         if [[ ! -x "$camera_python" ]]; then camera_python=python3; fi
         exec "${TS_CAMERA_PYTHON:-$camera_python}" -m teleimager.image_server "$@"

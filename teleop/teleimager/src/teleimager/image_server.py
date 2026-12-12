@@ -1574,23 +1574,18 @@ class ImageServer:
             interval = 1.0 / camera.get_fps()
             next_frame_time = time.monotonic()
             while not self._stop_event.is_set():
-                try:
-                    camera._update_frame()
-                except Exception as e:
-                    logger.exception(
-                        f"[Image Server] Error updating frame for {cam_topic} camera: {e}"
-                    )
-                    self._stop_event.set()
-                    break
+                camera._update_frame()
                 next_frame_time += interval
                 sleep_time = next_frame_time - time.monotonic()
                 if sleep_time > 0:
-                    time.sleep(sleep_time)
+                    self._stop_event.wait(sleep_time)
                 else:
                     next_frame_time = time.monotonic()
-        except Exception as e:
-            logger.error(f"[Image Server] Failed to update frames for {cam_topic} camera: {e}")
-            self._stop_event.set()
+        except Exception as exc:
+            if not self._stop_event.is_set():
+                self._capture_error = f"{cam_topic} capture failed: {exc}"
+                logger.exception("[Image Server] %s", self._capture_error)
+                self._stop_event.set()
 
     def _zmq_pub(self, cam_topic: str, camera: BaseCamera):
         try:
@@ -1645,7 +1640,7 @@ class ImageServer:
         self._responser.stop()
         for t in self._publisher_threads:
             if t.is_alive():
-                t.join(timeout=1.0)
+                t.join(timeout=2.5)  # GStreamer sample pulls can block for two seconds.
         self._publisher_threads.clear()
 
         try:
@@ -1668,32 +1663,52 @@ class ImageServer:
     # --------------------------------------------------------
     # public api
     # --------------------------------------------------------
-    def start(self):
+    def start(self, *, check_only=False):
+        self._capture_error = None
+        try:
+            if not self._start_capture():
+                return False
+            if not check_only:
+                self._start_publishers()
+            return True
+        except BaseException:
+            self.stop()
+            self._clean_up()
+            raise
+
+    def _start_capture(self):
+        if not self._cameras:
+            raise RuntimeError("No cameras enabled")
         for camera_topic, camera in self._cameras.items():
             if camera is None:
-                logger.error(f"[Image Server] Camera {camera_topic} failed to initialize previously, cannot start.")
-                self._stop_event.set()
-                self._clean_up()
                 raise RuntimeError(f"{camera_topic} failed to initialize")
             t = threading.Thread(target=self._update_frames, args=(camera_topic, camera), daemon=True)
             t.start()
             self._publisher_threads.append(t)
         if self._isaacsim_enable:
-            time.sleep(2.0)  # wait a bit for IsaacSim shared memory to be ready
+            self._stop_event.wait(2.0)
 
         for camera_topic, camera in self._cameras.items():
             timeout = 15.0 if self._isaacsim_enable or isinstance(camera, GStreamerCamera) else 5.0
-            if not camera.wait_until_ready(timeout=timeout):
-                reason = f"{camera_topic} did not produce a frame within {timeout:g}s"
-                if isinstance(camera, GStreamerCamera) and camera._warmup_total:
-                    count = camera._warmup_total - camera._warmup_frames
-                    reason += f" (warmup {count}/{camera._warmup_total} frames)"
-                logger.error(f"[Image Server] {reason}")
-                self._stop_event.set()
-                self._clean_up()
-                raise RuntimeError(reason)
+            deadline = time.monotonic() + timeout
+            while not self._stop_event.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    reason = f"{camera_topic} did not produce a frame within {timeout:g}s"
+                    if isinstance(camera, GStreamerCamera) and camera._warmup_total:
+                        count = camera._warmup_total - camera._warmup_frames
+                        reason += f" (warmup {count}/{camera._warmup_total} frames)"
+                    raise RuntimeError(reason)
+                if camera.wait_until_ready(timeout=min(0.1, remaining)):
+                    break
+            if self._stop_event.is_set():
+                if self._capture_error:
+                    raise RuntimeError(self._capture_error)
+                return False
             logger.info(f"[Image Server] {camera_topic} is ready.")
+        return True
 
+    def _start_publishers(self):
         for camera_topic, camera in self._cameras.items():
             if camera.enable_webrtc():
                 t = threading.Thread(target=self._webrtc_pub, args=(camera_topic, camera), daemon=True)
@@ -1708,6 +1723,8 @@ class ImageServer:
     def wait(self):
         self._stop_event.wait()
         self._clean_up()
+        if self._capture_error:
+            raise RuntimeError(self._capture_error)
 
     def stop(self):
         self._stop_event.set()
@@ -1769,6 +1786,7 @@ def main():
 
     # command line args
     parser = argparse.ArgumentParser()
+    parser.add_argument('--check', action='store_true', help='Verify the first usable frame from each camera and exit.')
     parser.add_argument('--cf', action = 'store_true', help = 'Enable camera found mode, print all connected cameras info')
     parser.add_argument('--rs', action = 'store_true', help = 'Enable RealSense camera mode. Otherwise only find UVC/OpenCV cameras.')
     parser.add_argument('--affinity', action=argparse.BooleanOptionalAction,
@@ -1798,9 +1816,16 @@ def main():
     signal.signal(signal.SIGINT, functools.partial(signal_handler, server))
     signal.signal(signal.SIGTERM, functools.partial(signal_handler, server))
 
-    server.start()
-    logger.info("[Image Server] Running... Press Ctrl+C to exit.")
+    ready = server.start(check_only=args.check)
+    if args.check:
+        server.stop()
+    elif ready:
+        logger.info("[Image Server] Running... Press Ctrl+C to exit.")
     server.wait()
+    if args.check:
+        if not ready:
+            raise SystemExit("Camera capture check interrupted")
+        logger.info("[Image Server] Capture check passed.")
 
 
 if __name__ == "__main__":

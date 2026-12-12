@@ -54,7 +54,7 @@ def service(name, logs, command):
         elif stopping:
             process.terminate()
         try:
-            process.wait(timeout=10)
+            process.wait(timeout=20 if name == "camera" else 10)
         except subprocess.TimeoutExpired:
             if name == "camera":
                 process.kill()
