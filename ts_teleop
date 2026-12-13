@@ -41,6 +41,8 @@ Usage: ./ts_teleop COMMAND
   xr [--host IP] [--record] [XR OPTIONS]
                          Move H2 arms to standby on launch. Press Space to track.
   check-recording        Test three-camera recording on Thor without robot control.
+  record zip TASK [OPTIONS]
+                         Archive a saved task and all its episodes.
   replay [EPISODE] [OPTIONS]
                          Browse or replay a path. Space connects Wave, then starts motion. B browses, Q exits.
 
@@ -93,6 +95,10 @@ case "${1:-}" in
 esac
 
 case "${1:-help}" in
+    record)
+        shift
+        exec python3 "$repo_dir/tools/record.py" "$@"
+        ;;
     package)
         (( $# == 1 )) || fail "Usage: ./ts_teleop package"
         exec bash "$tools_dir/package_wave.sh"

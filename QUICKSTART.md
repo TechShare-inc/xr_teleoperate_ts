@@ -150,6 +150,20 @@ For manual startup, stop managed services first, then run `sudo ./ts_teleop rela
 
 For remote MANUS only, append `--wave-neutral` to the Thor XR command to request Sharpa's open pose (22 zero-radian targets) when starting from standby and before disabling on a normal **H** or **Q**. Pause and resume skip this motion. Velocity limits still apply. SDK acknowledgement confirms the target only. Registration, replay, faults and lost connections skip this return.
 
+## Archive a recorded task
+
+After saving the last episode, run `./ts_teleop record zip demo` to create `teleop/utils/data/demo.zip`. Extract it into a recordings folder to restore `demo/episode_*/` for replay. The original task stays in place.
+
+```bash
+./ts_teleop record zip "pick cube"
+./ts_teleop record zip demo --data-dir /mnt/data -o /tmp/demo.zip
+./ts_teleop record zip demo --force
+```
+
+After a successful export, the command prints an `scp` example with the ZIP path. Replace `user@host:/path/` with your destination and run it on the recording machine to send the file.
+
+Relative paths use your current directory. Choose an existing output directory outside the task. Use `--force` to replace an existing ZIP. The command checks for unfinished or empty episodes and missing media. Keep the task unchanged until archiving finishes. No running XR or camera services are required.
+
 ## Replay an episode on Thor
 
 On Thor, open the recording browser in an interactive terminal.

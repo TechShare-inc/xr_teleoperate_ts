@@ -598,6 +598,10 @@ For custom installations set `WAVE_CLI`, `WAVE_LEFT_CONFIG`, `WAVE_RIGHT_CONFIG`
 
 For independent evaluation, `./ts_teleop wave --standalone 30` **starts motion automatically** when ready and stops after 30 seconds. Omit the duration to run until Ctrl-C. This mode keeps the original telemetry bindings and ignores XR commands. For telemetry-only recording from independently operated publishers, pass explicit `--wave-endpoint` and/or `--wave-right-endpoint` options to `./ts_teleop xr --record`. XR then has no hand lifecycle control.
 
+#### Archive a recorded task
+
+After saving the last episode, run `./ts_teleop record zip demo` to create `teleop/utils/data/demo.zip`. Extract it into a recordings folder to restore `demo/episode_*/` for replay. The original task stays in place.
+
 #### Replay on Thor
 
 Run `./ts_teleop replay` to [browse recordings](QUICKSTART.md#replay-an-episode-on-thor) under `teleop/utils/data/`. Use `--data-dir PATH` to change the root. Select a task and episode with the arrow keys and **Enter**. In standby, **B** closes the session and reopens that folder. Adjust playback speed with **+** and **−** in the browser or standby. The progress bar shows recorded time and frame count.

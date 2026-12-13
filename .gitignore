@@ -24,3 +24,5 @@ episode_0*
 .vscode/
 *.pkl
 /.local/teleop/
+
+/teleop/utils/data/*.zip
