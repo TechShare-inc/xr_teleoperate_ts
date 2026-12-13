@@ -154,3 +154,17 @@ def test_browser_terminal(tmp_path, direct):
             process.wait()
         os.close(master)
         os.close(slave)
+
+
+def test_stereo_channel_labels(tmp_path):
+    from teleop.utils.recording_images import STEREO_CHANNELS
+
+    path = tmp_path / "episode_0001"
+    recording(path)
+    file = path / "data.json"
+    episode = json.loads(file.read_text())
+    episode["info"]["camera_channels"] = STEREO_CHANNELS
+    for frame in episode["data"]:
+        frame["colors"]["color_3"] = "wrist.jpg"
+    file.write_text(json.dumps(episode))
+    assert "Head left / Head right / Left wrist / Right wrist" in describe(path, replay.load_episode)[1]

@@ -69,7 +69,10 @@ def describe(path, load):
             key for frame in episode["data"] for key in frame.get("colors") or {}
         }
         cameras = f"{len(channels)} image streams"
-        if channels == {"color_0", "color_1", "color_2"}:
+        labels = info.get("camera_channels")
+        if isinstance(labels, dict) and channels and channels <= labels.keys():
+            cameras = " / ".join(str(labels[key]) for key in sorted(channels))
+        elif channels == {"color_0", "color_1", "color_2"}:
             cameras = "Head / Left wrist / Right wrist"
         if episode.get("incomplete_reason"):
             return "Incomplete", str(episode["incomplete_reason"])

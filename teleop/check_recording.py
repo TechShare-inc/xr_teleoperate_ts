@@ -10,20 +10,23 @@ import cv2
 from teleimager.image_client import ImageClient
 
 from teleop.utils.episode_writer import EpisodeWriter
+from teleop.utils.recording_images import recording_images
 
 
 def check(client, directory, count=150):
-    readers = (
-        client.get_head_frame,
-        client.get_left_wrist_frame,
-        client.get_right_wrist_frame,
-    )
+    config = client.get_cam_config()
+    stereo = config["head_camera"]["binocular"]
+
+    def read_views():
+        return recording_images(
+            config, client.get_head_frame(request_bgr=stereo),
+            client.get_left_wrist_frame(), client.get_right_wrist_frame(),
+        )
+
     deadline = time.monotonic() + 5
-    while not all(read().jpg for read in readers):
+    while len(read_views()[0]) != (4 if stereo else 3):
         if time.monotonic() >= deadline:
-            raise RuntimeError(
-                "Missing camera stream. Start ./ts_teleop camera on Thor."
-            )
+            raise RuntimeError("Missing camera views. Check all three ZMQ streams on Thor.")
         time.sleep(0.05)
 
     writer = EpisodeWriter(directory, rerun_log=False)
@@ -34,17 +37,10 @@ def check(client, directory, count=150):
         start = time.monotonic()
         for index in range(count):
             time.sleep(max(0, start + index / 30 - time.monotonic()))
-            frames = {f"color_{i}": read() for i, read in enumerate(readers)}
-            for name, frame in frames.items():
-                if not frame.jpg:
-                    raise RuntimeError(f"{name} stalled at frame {index}")
-            if not writer.add_item(
-                {name: frame.jpg for name, frame in frames.items()},
-                timestamp=time.time(),
-                camera_timestamps={
-                    name: frame.timestamp for name, frame in frames.items()
-                },
-            ):
+            colors, stamps, missing = read_views()
+            if missing:
+                raise RuntimeError(f"{missing} stalled at frame {index}")
+            if not writer.add_item(colors, timestamp=time.time(), camera_timestamps=stamps):
                 raise RuntimeError(writer.error or "Cannot enqueue frame")
             peak = max(peak, writer.item_data_queue.qsize())
     finally:
@@ -69,7 +65,7 @@ def check(client, directory, count=150):
 def main():
     root = Path("teleop/utils/data")
     root.mkdir(parents=True, exist_ok=True)
-    client = ImageClient(host=os.getenv("TS_THOR_IP", "192.168.123.164"))
+    client = ImageClient(host=os.getenv("TS_THOR_IP", "192.168.123.164"), require_live=True)
     try:
         with tempfile.TemporaryDirectory(dir=root) as directory:
             check(client, directory)

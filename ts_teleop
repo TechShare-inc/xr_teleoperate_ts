@@ -37,6 +37,8 @@ Usage: ./ts_teleop COMMAND
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start TeleImager on Thor. --check tests capture then exits.
   camera --preset {native,balanced,low}  Select output resolution (default balanced).
+  camera setup-stereo    Identify and save left/right Argus IDs. Add --reset to undo.
+  camera --stereo-sensors LEFT RIGHT  Use verified Argus head sensor IDs.
   camera stop            Alias for doctor thor --stop camera.
   camera recover         Check for camera users, restart Argus and test capture.
   xr [--host IP] [--record] [XR OPTIONS]
@@ -265,6 +267,11 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         fi
         camera_python="$site_dir/camera/bin/python"
         if [[ ! -x "$camera_python" ]]; then camera_python=python3; fi
+        if [[ "${1:-}" == setup-stereo ]]; then
+            shift
+            exec "${TS_CAMERA_PYTHON:-$camera_python}" -m tools.stereo_setup "$@"
+        fi
+        export TS_STEREO_FILE="$site_dir/stereo-sensors.json"
         exec "${TS_CAMERA_PYTHON:-$camera_python}" -m teleimager.image_server "$@"
         ;;
     check-recording)

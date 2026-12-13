@@ -27,6 +27,7 @@ import signal
 import functools
 import re
 import platform
+from .stereo import StereoCapture, configure_stereo
 from .image_client import TripleRingBuffer, ZMQ_PublisherManager, ZMQ_Responser
 # webrtc dependencies
 import asyncio
@@ -1154,6 +1155,7 @@ class GStreamerCamera(BaseCamera):
             source="argus",
             warmup_frames=0,
             capture_shape=None,
+            stereo_config=None,
     ):
         super().__init__(
             cam_topic, img_shape, fps,
@@ -1173,21 +1175,25 @@ class GStreamerCamera(BaseCamera):
 
         Gst.init(None)
 
+        self.stereo = StereoCapture(stereo_config, Gst) if stereo_config else None
         height, width = map(int, img_shape)
+        if self.stereo:
+            width //= 2
+        self._sample_shape = (height, width, 3)
         capture_height, capture_width = map(int, capture_shape if capture_shape is not None else img_shape)
         capture_caps = f"width={capture_width},height={capture_height},framerate={int(fps)}/1"
         output_caps = f"width={width},height={height}"
 
         if source == "argus":
-            pipeline_str = (
-                f"nvarguscamerasrc sensor-id={int(sensor_id)} ! "
-                f"video/x-raw(memory:NVMM),"
-                f"{capture_caps} ! "
+            sensors = self.stereo.ids if self.stereo else [sensor_id]
+            pipeline_str = " ".join(
+                f"nvarguscamerasrc sensor-id={int(sensor)} ! "
+                f"video/x-raw(memory:NVMM),{capture_caps} ! "
                 "nvvidconv ! "
                 f"video/x-raw,format=RGBA,{output_caps} ! "
-                "videoconvert ! "
-                "video/x-raw,format=BGR ! "
-                "appsink name=sink sync=false max-buffers=1 drop=true"
+                "videoconvert ! video/x-raw,format=BGR ! "
+                f"appsink name={name} sync=false max-buffers=1 drop=true"
+                for sensor, name in zip(sensors, ("sink", "right_sink"))
             )
 
         elif source == "v4l2":
@@ -1209,6 +1215,8 @@ class GStreamerCamera(BaseCamera):
         try:
             self.pipeline = Gst.parse_launch(pipeline_str)
             self.sink = self.pipeline.get_by_name("sink")
+            if self.stereo:
+                self.right_sink = self.pipeline.get_by_name("right_sink")
 
             result = self.pipeline.set_state(Gst.State.PLAYING)
             if result == Gst.StateChangeReturn.FAILURE:
@@ -1227,45 +1235,37 @@ class GStreamerCamera(BaseCamera):
             f"@ {self._fps} FPS"
         )
 
+    def _read_sample(self, sample):
+        buffer = sample.get_buffer()
+        success, info = buffer.map(self.Gst.MapFlags.READ)
+        if not success:
+            raise RuntimeError(f"Cannot map {self._cam_topic} sample")
+        try:
+            return np.frombuffer(info.data, dtype=np.uint8).reshape(self._sample_shape).copy()
+        finally:
+            buffer.unmap(info)
+
     def _update_frame(self):
-        Gst = self.Gst
-
-        sample = self.sink.emit(
-            "try-pull-sample", 2 * Gst.SECOND
-        )
-
-        if sample is None:
-            self._timeout_count += 1
-
-            if self._timeout_count >= 5:
-                raise RuntimeError(
-                    f"[GStreamerCamera] "
-                    f"No frames received for {self._cam_topic}"
-                )
-
-            return
-
-        self._timeout_count = 0
+        if self.stereo:
+            samples = self.stereo.pull((self.sink, self.right_sink))
+            if samples is None:
+                return
+        else:
+            sample = self.sink.emit("try-pull-sample", 2 * self.Gst.SECOND)
+            if sample is None:
+                self._timeout_count += 1
+                if self._timeout_count >= 5:
+                    raise RuntimeError(f"[GStreamerCamera] No frames received for {self._cam_topic}")
+                return
+            self._timeout_count = 0
+            samples = [sample]
 
         if self._warmup_frames > 0:
             self._warmup_frames -= 1
             return
 
-        buffer = sample.get_buffer()
-        success, map_info = buffer.map(Gst.MapFlags.READ)
-
-        if not success:
-            return
-
-        try:
-            height, width = map(int, self._img_shape)
-
-            bgr_numpy = np.frombuffer(
-                map_info.data, dtype=np.uint8
-            ).reshape(height, width, 3).copy()
-
-        finally:
-            buffer.unmap(map_info)
+        frames = [self._read_sample(sample) for sample in samples]
+        bgr_numpy = self.stereo.pack(frames) if self.stereo else frames[0]
 
         if self._enable_webrtc:
             self._webrtc_buffer.write(bgr_numpy)
@@ -1275,6 +1275,8 @@ class GStreamerCamera(BaseCamera):
             if ok:
                 self._zmq_buffer.write(encoded.tobytes())
 
+        if self.stereo and self.stereo.count < 30:
+            return
         if not self._ready.is_set():
             self._ready.set()
 
@@ -1283,7 +1285,7 @@ class GStreamerCamera(BaseCamera):
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None
 
-        self.sink = None
+        self.sink = self.right_sink = None
 
         logger.info(
             f"[GStreamerCamera] Released {self._cam_topic}"
@@ -1470,6 +1472,7 @@ class ImageServer:
                     self._cameras[cam_topic] = GStreamerCamera(
                         cam_topic=cam_topic,
                         sensor_id=video_id,
+                        stereo_config=cam_cfg if cam_topic == "head_camera" and cam_cfg.get("binocular") else None,
                         img_shape=img_shape,
                         fps=fps,
                         enable_zmq=enable_zmq,
@@ -1622,14 +1625,17 @@ class ImageServer:
     def _webrtc_pub(self, cam_topic: str, camera: BaseCamera):
         try:
             interval = 1.0 / camera.get_fps()
+            stereo = isinstance(camera, GStreamerCamera) and camera.stereo is not None
+            previous = None
             webrtc_codec = camera.get_webrtc_codec()
             next_frame_time = time.monotonic()
             while not self._stop_event.is_set():
                 bgr_frame = camera.get_bgr_frame()
 
-                if bgr_frame is not None:
+                if bgr_frame is not None and (not stereo or bgr_frame is not previous):
+                    previous = bgr_frame
                     self._webrtc_publisher_manager.publish(bgr_frame, camera.get_webrtc_port(), codec_pref=webrtc_codec)
-                else:
+                elif bgr_frame is None:
                     logger.info(f"[Image Server] {cam_topic} returned no frame.")
                     self._stop_event.set()
                     break
@@ -1784,6 +1790,9 @@ def apply_camera_preset(config, preset):
             raise ValueError(f"{topic} needs low_shape for the low preset")
         camera.setdefault("capture_shape", camera["image_shape"])
         camera["image_shape"] = camera[key]
+    head = config.get("head_camera", {})
+    if head.get("type") == "gstreamer" and head.get("binocular"):
+        configure_stereo(head)
 
 
 def main():
@@ -1809,9 +1818,11 @@ def main():
 
     # command line args
     parser = argparse.ArgumentParser()
+    parser.add_argument("--stereo-sensors", type=int, nargs=2, metavar=("LEFT", "RIGHT"),
+                        help="Use two Argus head sensors in left/right eye order.")
     parser.add_argument("--preset", choices=CAMERA_PRESETS,
                         help="Output resolution (defaults to TS_CAMERA_PRESET or balanced).")
-    parser.add_argument('--check', action='store_true', help='Verify the first usable frame from each camera and exit.')
+    parser.add_argument('--check', action='store_true', help='Verify capture (30 pairs for stereo) and exit.')
     parser.add_argument('--cf', action = 'store_true', help = 'Enable camera found mode, print all connected cameras info')
     parser.add_argument('--rs', action = 'store_true', help = 'Enable RealSense camera mode. Otherwise only find UVC/OpenCV cameras.')
     parser.add_argument('--affinity', action=argparse.BooleanOptionalAction,
@@ -1835,6 +1846,20 @@ def main():
         logger.error(f"Failed to load configuration file at {CONFIG_PATH}: {e}")
         exit(1)
 
+    saved = os.getenv("TS_STEREO_FILE")
+    if args.stereo_sensors is None and saved and Path(saved).exists():
+        try:
+            args.stereo_sensors = json.loads(Path(saved).read_text())
+            if not isinstance(args.stereo_sensors, list):
+                raise ValueError("Expected a list of Argus sensor IDs")
+        except (OSError, ValueError) as exc:
+            parser.error(f"Invalid saved stereo settings in {saved}: {exc}")
+        logger.info("Using saved stereo L/R sensors %s", args.stereo_sensors)
+    if args.stereo_sensors is not None:
+        head = cam_config["head_camera"]
+        if head.get("type") != "gstreamer":
+            parser.error("--stereo-sensors requires a GStreamer head camera")
+        head.update(binocular=True, stereo_sensors=args.stereo_sensors)
     preset = args.preset or os.getenv("TS_CAMERA_PRESET", "balanced")
     if preset not in CAMERA_PRESETS:
         parser.error(f"Invalid TS_CAMERA_PRESET={preset!r}. Choose from {', '.join(CAMERA_PRESETS)}.")

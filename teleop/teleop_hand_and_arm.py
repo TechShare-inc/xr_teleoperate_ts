@@ -19,6 +19,7 @@ from teleop.robot_control.robot_arm import G1_29_ArmController, G1_29_Arm_Intern
 from teleop.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK, H1_2_ArmIK, H1_ArmIK, H2_ArmIK, R1_A5_ArmIK, R1_A7_ArmIK
 from teleimager.image_client import ImageClient
 from teleop.utils.ipc import IPC_Server
+from teleop.utils.recording_images import STEREO_CHANNELS, recording_images
 from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper
 from sshkeyboard import listen_keyboard, stop_listening
 
@@ -135,43 +136,6 @@ def save_recording(reason=None):
             reason = reason or failure
             exit_status = 1
     recorder.save_episode(incomplete_reason=recorder.incomplete_reason or reason)
-
-
-def recording_images(camera_config, head, left, right):
-    """Keep color indices stable even when a camera misses a frame."""
-    binocular = camera_config["head_camera"]["binocular"]
-    colors, timestamps, missing = {}, {}, []
-    for camera, frame, index in (
-        ("head_camera", head, 0),
-        ("left_wrist_camera", left, 2 if binocular else 1),
-        ("right_wrist_camera", right, 3 if binocular else 2),
-    ):
-        if not camera_config[camera]["enable_zmq"]:
-            continue
-        split = camera == "head_camera" and binocular
-        # TeleImager provides immutable JPEGs paired with their receipt timestamps.
-        if frame is not None and not split and hasattr(frame, "jpg"):
-            if not frame.jpg:
-                missing.append(camera)
-                continue
-            views = (frame.jpg,)
-        else:
-            image = frame.bgr if frame is not None else None
-            if image is None or not image.size:
-                missing.append(camera)
-                continue
-            if split:
-                half = image.shape[1] // 2
-                views = (image[:, :half], image[:, half:])
-            else:
-                views = (image,)
-        stamp = getattr(frame, "timestamp", None)
-        for offset, view in enumerate(views):
-            key = f"color_{index + offset}"
-            colors[key] = view
-            if isinstance(stamp, (float, int)) and math.isfinite(stamp):
-                timestamps[key] = float(stamp)
-    return colors, timestamps, missing
 
 
 if __name__ == '__main__':
@@ -547,6 +511,10 @@ if __name__ == '__main__':
                 if metadata is None:
                     metadata = {"robot": args.arm, "end_effector": args.ee, "qpos_unit": "rad"}
                 metadata["tabletop"] = {"head_pitch_deg": args.head_pitch_deg, "head_yaw_deg": 0.0}
+            if camera_config["head_camera"]["binocular"]:
+                if metadata is None:
+                    metadata = {}
+                metadata["camera_channels"] = STEREO_CHANNELS
             recorder = EpisodeWriter(task_dir = os.path.join(args.task_dir, args.task_name),
                                      task_goal = args.task_goal,
                                      task_desc = args.task_desc,

@@ -117,11 +117,29 @@ On Jetson the camera process uses the available CPU cores by default. For camera
 
 Exit XR before starting, stopping or restarting services. Use the same checkout and operator account. Both `--stop` and `--restart` accept `camera`, `relay` or `all` (default). `./ts_teleop camera stop` remains an alias for `./ts_teleop doctor thor --stop camera`. Stop manually launched services with Ctrl+C in their own terminals.
 
+### H2-Plus stereo VR
+
+[Open the stereo command cheatsheet](STEREO_CHEATSHEET.md) for setup, daily launch and rollback.
+
+This experimental mode requires two independently accessible Argus head sensors on Thor. After the normal post-boot camera initialization, run the guided setup once per robot. No display or saved photos are required.
+
+1. Exit XR and stop managed cameras with `./ts_teleop camera stop`. Stop manually launched cameras in their own terminal.
+2. Run `./ts_teleop camera setup-stereo` in a well-lit, stationary scene. Leave both lenses uncovered at first. When prompted, cover only the **robot's left lens** (on your right when facing the robot) with an opaque card. Remove the card when prompted. The check has 45 seconds to detect both changes. It tests Argus IDs 0 and 1 in either order, checks the ordered pair with both wrists, then saves only the IDs in `.local/teleop/stereo-sensors.json`. A failed check preserves existing settings. Start cameras with `./ts_teleop camera` or use the normal doctor-managed startup.
+3. Check the log for the left/right IDs, pair rate, peak accepted timestamp skew and drops. Startup requires 30 matched pairs. The default limit is 5 ms of GStreamer running time. This checks presentation timestamps only. Confirm exposure timing with a moving target. After startup a second without a valid pair stops the camera service. A headset may retain the last frame. Exit XR if either view freezes.
+4. With only cameras running, open the head preview at `https://THOR_IP:60001/` using the headset-facing Thor IP. Cover each lens separately and check the correct half goes dark. Check alignment on a grid at working distance. For distorted or misaligned feeds supply calibrated maps before using VR. Optionally run `./ts_teleop check-recording` in another terminal to verify both eyes and both wrists.
+5. Follow the normal XR startup procedure with `--display-mode immersive` (default). Check each eye independently before tracking. Low uses 960×540 per eye, balanced uses 1280×720. Validate headset performance under recording load before increasing resolution.
+
+If Thor uses a different pair, pass `--candidates A B` to `camera setup-stereo` with two numeric Argus IDs in either order. Linux video device numbers may differ. If the driver exposes only a single packed stream, leave this mode off. Re-run setup after hardware or driver changes. The saved order applies to foreground and doctor-managed launches in this checkout. Explicit `camera --stereo-sensors LEFT_ID RIGHT_ID` overrides it for one run.
+
+For manual configuration without a saved mapping, edit [the head camera YAML](teleop/teleimager/cam_config_server.yaml). Set `binocular: true` and `stereo_sensors` to the ordered list of two IDs. Keep all YAML dimensions per eye. Optional `rectification_maps` accepts an absolute path to a NumPy NPZ file with `left` and `right` float32 arrays shaped `(eye_height, eye_width, 2)`. Each output pixel maps to an (x, y) source coordinate in the scaled eye image. Use maps for the selected preset, crop and sensor order. Without maps the service passes each view through unchanged.
+
+Exit XR before switching profiles. Stop a foreground launch with Ctrl+C. To restore mono, run `./ts_teleop camera setup-stereo --reset`, set `binocular: false` if you changed the YAML, then run `./ts_teleop doctor thor --restart camera` and reopen XR.
+
 ### Recover a stalled head camera
 
 Stop XR and camera applications first. Check with other operators because restarting Argus affects every camera client on Thor. Run these commands as your normal user.
 
-- `./ts_teleop camera --check` tests capture once without restarting anything. It waits for a usable frame from every enabled camera, including wrist warmup, then closes the cameras. It does not start XR or stream video.
+- `./ts_teleop camera --check` tests capture without restarting anything. It waits for a usable frame from every enabled camera (30 pairs for stereo), including wrist warmup, then closes the cameras. It does not start XR or stream video.
 - `./ts_teleop camera recover` checks the camera service port, Argus socket connections and video device owners. If clear, it uses sudo to restart `nvargus-daemon` and runs the same capture check. It leaves camera applications stopped.
 
 If recovery reports an active client, close it normally. If the daemon restarts but capture fails, review the printed Argus journal and check `sudo journalctl -k -b --since "5 minutes ago" --no-pager` for capture or sensor errors. Keep XR stopped until capture passes. A successful capture check verifies startup only.
@@ -202,7 +220,7 @@ Add `--arm-only` to move only the arms without a Wave host. Use `--data-dir PATH
 
 ## Check recording without motion
 
-With only `./ts_teleop camera` running, use `./ts_teleop check-recording` on Thor. It writes five seconds of three-camera JPEGs at 30 Hz to a temporary folder on the episode filesystem, checks the saved images, and removes the test files. It does not connect to the robot or Wave.
+With only `./ts_teleop camera` running, use `./ts_teleop check-recording` on Thor. It writes five seconds of JPEGs (three mono views or four views with stereo head capture) at 30 Hz to a temporary folder on the episode filesystem, checks the saved images, and removes the test files. It does not connect to the robot or Wave.
 
 ## If startup fails
 

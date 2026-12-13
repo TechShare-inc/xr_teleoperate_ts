@@ -42,7 +42,12 @@ head_camera:
   capture_shape: [1080, 1920]
   image_shape: [720, 1280]  # balanced
   low_shape: [540, 960]
+  # For stereo, set binocular true and provide verified Argus [left, right] IDs.
+  # All three shapes above are per eye. Only the advertised width doubles.
   binocular: false
+  stereo_sensors: null
+  max_skew_ms: 5
+  rectification_maps: null  # optional absolute .npz path for selected per-eye size
   # frame per second
   fps: 30
 

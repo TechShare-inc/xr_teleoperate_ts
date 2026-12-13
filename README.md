@@ -546,6 +546,8 @@ For a foreground launch with cameras stopped, run `./ts_teleop camera --preset l
 
 For doctor-managed cameras, set `TS_CAMERA_PRESET=low` in `.local/teleop/thor.env`. Close XR, run `./ts_teleop doctor thor --restart camera`, then start XR again so it reads the new dimensions. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
 
+For live stereoscopic video, follow [H2-Plus stereo VR](QUICKSTART.md#h2-plus-stereo-vr). See the [command cheatsheet](STEREO_CHEATSHEET.md) for daily use. Mono remains the default. Stereo uses the same WebRTC endpoint and doubles the published head width.
+
 #### H2 controller mode
 
 Leave the whole-body controller active for physical H2 XR and replay. Both default to `--motion` and use `rt/arm_sdk`. Before arm control they check the active controller and wait for H2 FSM 4 or 703. They never switch modes automatically. See the [operator procedure](QUICKSTART.md#what-happens-before-standby). Only use `--debug` with a robot already prepared for low-level control. Other physical low-level XR paths also require the operator to prepare the mode.
