@@ -514,7 +514,7 @@ Use the full checkout on JetPack ARM64. Run `./ts_teleop setup thor` once as you
 
 - `xr/` uses a local micromamba environment with Python 3.10, Pinocchio 3.1.0, CasADi 3.6.7, Unitree SDK2 and the bundled TeleImager client. The installer builds CycloneDDS 0.10.5 locally for the 0.10.2 Python binding.
 - `camera/` uses the JetPack system Python with system packages for GStreamer and the TeleImager `thor` extra.
-- The relay runs on system Python. Start each process manually. No environment activation is needed.
+- Doctor uses sudo to start the relay as a transient systemd service on system Python. No environment activation is needed.
 
 For an existing installation, create `.local/teleop/thor.env` before setup. Only set the overrides you need. The launcher reads this Bash file for XR, replay, camera, setup and doctor. A custom interpreter tells setup to check that environment and leave its packages alone.
 
@@ -528,7 +528,7 @@ For an existing installation, create `.local/teleop/thor.env` before setup. Only
 
 Setup generates a self-signed certificate only when both default files are absent and no custom paths are configured. Set `TS_THOR_IP` to the headset-facing IPv4 address before first setup. Use the certificate procedure in section 1.1 for headsets requiring a trusted CA. Existing keys and certificates are preserved. If you change addresses, supply a matching pair.
 
-After each reboot run `./ts_teleop doctor thor` before launching cameras. It calls the Thor site script `bash ~/techshare_ws/camera_init.sh` and checks both wrist devices before storing the boot ID in `~/.cache/ts_teleop/camera-boot`. All worktrees for that user share this marker. Doctor skips initialization while the camera service is running. Setup alone does not run this script.
+After each reboot run `./ts_teleop doctor thor` to start or reuse the camera and relay services. It calls the Thor site script `bash ~/techshare_ws/camera_init.sh` and checks both wrist devices before storing the boot ID in `~/.cache/ts_teleop/camera-boot`. All worktrees for that user share this marker. Doctor skips initialization while the camera service is running. Setup alone does not run this script.
 
 The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates, camera device paths, local addresses, the camera configuration port and the relay's registered Host PC. `WAIT` denotes runtime checks and does not fail installation. A registered host can still be initializing. Wait for Wave ready on the Host PC.
 
@@ -558,11 +558,11 @@ If Python 3.10 is available through Conda, activate that environment and use `py
 **Launching either command moves the H2 arms to standby.** Choose one mode. In controller mode each trigger curls the corresponding fingers. In hand mode XR finger bends drive the flexion joints. Other axes retain their initial targets.
 
 ```bash
-./ts_teleop thor --ee sharpa --record
-./ts_teleop thor --ee sharpa --input-mode hand --record
+./ts_teleop xr --ee sharpa --record
+./ts_teleop xr --ee sharpa --input-mode hand --record
 ```
 
-Use [the same keyboard controls](QUICKSTART.md#thor-keyboard-controls) in both modes. For an existing camera service, replace `thor` with `xr`. Use `--sharpa-side left` or `--sharpa-side right` for one hand. Full physical replay needs both hands recorded and the remote Wave service. The `--wave-neutral` option is available only for remote MANUS.
+Use [the same keyboard controls](QUICKSTART.md#thor-keyboard-controls) in both modes. For camera-only startup, run `./ts_teleop doctor thor --restart camera` before XR. Use `--sharpa-side left` or `--sharpa-side right` for one hand. Full physical replay needs both hands recorded and the remote Wave service. The `--wave-neutral` option is available only for remote MANUS.
 
 A separate single-hand local MANUS configuration can be run with `./ts_teleop xr --wave-config /path/to/left.yaml --wave-python /path/to/wave/bin/python --record` when its SDK and camera service are already installed and running as appropriate. This legacy mode uses **R** to start, **S** to toggle recording and **Q** to exit.
 
@@ -570,16 +570,17 @@ A separate single-hand local MANUS configuration can be run with `./ts_teleop xr
 
 Connect the Host PC by Wi-Fi to the router on the same `192.168.125.0/24` LAN as Thor's USB Ethernet adapter (`192.168.125.163`). Disable client isolation on this trusted robot LAN. The Host PC needs NetworkManager with permission to modify the active connection. Thor needs `ip` and `iptables`.
 
-Use one terminal on each machine. **Clear the workspace before launching Thor. XR moves the arms to standby on startup.**
+Use one terminal on each machine. **Clear the workspace before launching XR. XR moves the arms to standby on startup.**
 
 | Machine | Command | Purpose |
 |---|---|---|
-| Thor | `./ts_teleop thor --record --task-name demo` | Start or reuse cameras, start the relay and run interactive XR. Only the relay uses sudo. |
-| Host PC | `./ts_teleop wave` | Start manually when Thor reports the relay is listening. Wait for Wave standby. |
+| Thor | `./ts_teleop doctor thor` | Start or reuse the camera and relay. Only relay management uses sudo. |
+| Host PC | `./ts_teleop wave` | Start when the relay is listening. Wait for Wave standby. |
+| Thor | `./ts_teleop xr --record --task-name demo` | Run interactive XR. Omit `--record` for tracking alone. |
 
-The Thor launcher forwards options to XR. Omit `--record` for tracking alone. **H** keeps all services running between takes. **Q** closes XR and stops the relay, disconnecting Wave. **Cameras keep streaming.** Repeat both commands to reuse the camera service. Run `./ts_teleop camera stop` in the same checkout after your last session. Camera logs stay in the original session directory under `.local/teleop/runs/`. The launcher prints that path on reuse.
+**Q closes XR and leaves the camera and relay running.** Repeat the XR command for another session. Use `./ts_teleop doctor thor --status` to find service PIDs and logs. Exit XR and run `./ts_teleop doctor thor --stop` in the same checkout after your last session. See [service controls](QUICKSTART.md#manage-thor-services) for individual stops, restarts and diagnostics.
 
-For debugging or switching between XR and replay, run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record` in separate Thor terminals. Start Wave manually after the relay starts. These standalone services stay up when XR exits. Stop the standalone relay before using `./ts_teleop thor` with remote Wave. Thor can reuse a standalone camera service. Stop it with Ctrl+C in its own terminal.
+For manual startup, stop managed services first and run `sudo ./ts_teleop relay`, `./ts_teleop camera` and `./ts_teleop xr --record` in separate Thor terminals. Stop manually launched services with Ctrl+C in their own terminals.
 
 For the H2 remote Wave demo, use the [Thor keyboard controls](QUICKSTART.md#thor-keyboard-controls). **Space** starts or pauses tracking. **R** toggles recording. **H** returns to standby and **Q** exits XR. Both save an active recording and wait for Wave standby confirmation before returning the arms home. A lost session or unconfirmed stop skips this return. See [replay controls](QUICKSTART.md#replay-an-episode-on-thor) for playback and automatic return.
 
@@ -587,7 +588,7 @@ Thor owns the session, arm IK, cameras and dataset. Use XR controllers for wrist
 
 Thor learns the Host PC address from a TCP registration on port 5579. XR queries the local relay over loopback, checks the registered service over UDP 5578, then connects directly for control on TCP 5578 and telemetry on TCP 5556 and 5557. The service binds to the Host PC address used to reach Thor. Keep this LAN isolated and restrict access to these peers. Registration and control are unauthenticated. Thor needs `pyzmq` and `msgpack` in its XR environment. Synchronize the clocks for recording and replay.
 
-After a DHCP change, restart the managed session and Wave. A standalone relay can stay running and accept the new address. A second Host PC cannot replace a live registration. Use `./ts_teleop xr --host IP` to select an already running service directly. See [manual networking and rollback](integrations/sharpa/H2-plus-wave-network.md).
+After a DHCP change, restart Wave. The relay can stay running and accept the new address. A second Host PC cannot replace a live registration. Use `./ts_teleop xr --host IP` to select an already running service directly. See [manual networking and rollback](integrations/sharpa/H2-plus-wave-network.md).
 
 A lost XR heartbeat for one second returns the hands to standby. Restart XR and explicitly start a new session. A hardware or MANUS fault can end the host process. Check its printed report under `.local/teleop/runs/` before restarting. A recording failure alone leaves tracking available.
 
@@ -614,7 +615,7 @@ episode="teleop/utils/data/pick cube/episode_0000"
 
 Ctrl+C and faults stop playback without starting a home movement. Wait for cleanup to finish. Replay requests Wave standby when active and closes the H2 DDS channels. Physical H2 replay defaults to `--motion` and releases its arm command weight on exit. Explicit `--debug` requires an existing debug session with no WBC handoff. If standby is unconfirmed, check the hardware state before restarting.
 
-Arm-only playback needs no Wave host. For both hands, press **Space** at the connect prompt to start or reuse the Thor relay. Run `./ts_teleop wave` on the Host PC when prompted. Press **Space** at the motion prompt to play. Replay keeps its relay across episode changes and closes it on exit. The host still initializes MANUS and V4 but uses recorded joint targets during replay. Use `--host IP` to bypass relay setup and discovery on a manually routed network.
+Arm-only playback needs no Wave host. For both hands, press **Space** at the connect prompt to start or reuse the Thor relay. Run `./ts_teleop wave` on the Host PC when prompted. Press **Space** at the motion prompt to play. Replay keeps its relay across episode changes and closes only a relay it started itself. The host still initializes MANUS and V4 but uses recorded joint targets during replay. Use `--host IP` to bypass relay setup and discovery on a manually routed network.
 
 Hardware replay rejects incomplete episodes, approaches the first target from measured positions and follows frame timestamps at up to original speed. Older recordings with no frame timestamps use their nominal frequency. The H2 controller applies its velocity limits and recomputes gravity compensation. The hands receive recorded targets at XR frame timing with interpolation. This reproduces the sampled actions approximately. It cannot recover intermediate hand commands or the original low-level arm commands.
 

@@ -1,4 +1,4 @@
-"""Initialize Thor cameras once per boot and check the H2-Plus demo."""
+"""Check Thor and start missing camera and relay services."""
 
 import argparse
 import fcntl
@@ -7,7 +7,6 @@ import json
 import os
 import platform
 import shutil
-import socket
 import ssl
 import subprocess
 import sys
@@ -18,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / ".local/teleop"
 sys.path.insert(0, str(ROOT))
 from integrations.sharpa.src.dexim.sharpa import network
+from tools import thor_services as services
+from tools.thor_services import camera_online, relay_host
 
 XR_CHECK = """
 import teleop.teleop_hand_and_arm, teleop.wave_replay, rerun, msgpack, zmq
@@ -129,25 +130,6 @@ def system_check():
     return "network tools and GStreamer plugins"
 
 
-def camera_online():
-    try:
-        with socket.create_connection(("127.0.0.1", 60000), timeout=0.5):
-            return True
-    except OSError:
-        return False
-
-
-def relay_host():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(0.5)
-        try:
-            sock.connect(("127.0.0.1", network.RELAY_PORT))
-            sock.send(network.LOOKUP)
-            return sock.recv(64)
-        except OSError:
-            return None
-
-
 def wrist_ready(number):
     return os.access(f"/dev/video{number}", os.R_OK | os.W_OK)
 
@@ -187,7 +169,7 @@ def initialize_cameras(wrists):
     return "initialized this boot"
 
 
-def wrist_format(number, height, width):
+def wrist_format(number, height, width, correct=True):
     """Match the capture buffer to the UYVY stream requested by TeleImager."""
     device = f"/dev/video{number}"
     expected = f"{width}/{height}"
@@ -204,6 +186,8 @@ def wrist_format(number, height, width):
                 and fields["Pixel Format"].startswith("'UYVY'"))
 
     if not matches():
+        if not correct:
+            raise ValueError(f"{device} needs {width}x{height} UYVY. Run ./ts_teleop doctor thor.")
         if camera_online():
             raise ValueError("Stop the camera service before correcting the wrist format.")
         run("v4l2-ctl", "-d", device,
@@ -235,10 +219,10 @@ def runtime_status():
     if camera_online():
         status("Camera configuration port", True)
     else:
-        status("Camera service — start ./ts_teleop camera", False)
+        status("Camera service — run ./ts_teleop doctor thor", False)
     host = relay_host()
     if host is None:
-        status("Relay — start sudo ./ts_teleop relay", False)
+        status("Relay — run ./ts_teleop doctor thor", False)
         return
     status("Relay", True)
     if host == b"waiting":
@@ -247,7 +231,7 @@ def runtime_status():
         status(f"Registered Wave host {ipaddress.IPv4Address(host.decode())}", True)
 
 
-def main(provision=False):
+def diagnostics(provision=False, check_only=False):
     failed = False
 
     def check(label, fn, *args):
@@ -269,21 +253,61 @@ def main(provision=False):
     check("XR certificates", certificates, provision)
     if not provision and thor and wrists is not None:
         ids = [number for _, number, _, _ in wrists]
-        initialized = check("Camera initialization", initialize_cameras, ids)
+        initialized = check_only or check("Camera initialization", initialize_cameras, ids)
         for side, number, height, width in wrists:
             label = f"{side.capitalize()} wrist /dev/video{number}"
             if not wrist_ready(number):
                 print(f"[WAIT] {label}")
+                failed = True
             elif initialized:
-                check(label, wrist_format, number, height, width)
-    if not provision and shutil.which("ip"):
+                check(label, wrist_format, number, height, width, not check_only)
+    if check_only and shutil.which("ip"):
         check("Runtime checks complete", runtime_status)
     if failed:
         print("Resolve the failed checks above, then rerun ./ts_teleop doctor thor.")
     return int(failed)
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="./ts_teleop doctor thor", description=__doc__, allow_abbrev=False)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--provision", action="store_true", help=argparse.SUPPRESS)
+    options.add_argument("--check", action="store_true", help="Check without initializing or starting services")
+    options.add_argument("--status", action="store_true", help="Show service readiness, PIDs and logs")
+    for action in ("stop", "restart"):
+        options.add_argument("--" + action, nargs="?", const="all", choices=("camera", "relay", "all"),
+                             help=f"{action.capitalize()} managed services (default: all)")
+    args = parser.parse_args(argv)
+    if args.provision or args.check:
+        return diagnostics(args.provision, args.check)
+    if args.status:
+        services.status()
+        return 0
+    if os.geteuid() == 0:
+        raise RuntimeError("Run ./ts_teleop doctor thor without sudo. Only the relay needs it.")
+    target = args.stop or args.restart or "all"
+    with services.session_lock():
+        if args.stop or args.restart:
+            if target != "camera":
+                services.stop_relay(skip_external=target == "all")
+            if target != "relay":
+                services.stop_camera(skip_external=target == "all")
+            if args.stop:
+                return 0
+        if target != "relay":
+            if diagnostics():
+                return 1
+            services.start_camera()
+        if target != "camera":
+            services.start_relay()
+        runtime_status()
+    return 0
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provision", action="store_true")
-    sys.exit(main(parser.parse_args().provision))
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"[FAIL] {error}")

@@ -12,9 +12,12 @@ usage() {
 Usage: ./ts_teleop COMMAND
 
   setup thor             Prepare XR, cameras and certificates on JetPack.
-  doctor thor            Initialize cameras after reboot and check Thor services.
-  thor [XR OPTIONS]      Run cameras and XR with H2 motion mode. --ee sharpa skips the relay.
-  thor --tabletop [--head-pitch-deg 15]
+  doctor thor            Check Thor and start missing camera and relay services.
+  doctor thor --check    Run diagnostics only. Use --status for service details.
+  doctor thor --stop [camera|relay|all]
+  doctor thor --restart [camera|relay|all]
+                         Manage background services after exiting XR.
+  xr --tabletop [--head-pitch-deg 15]
                          Keep WBC active and look down at the table (0 to 45 degrees).
   setup [--assets DIR] [--legacy-manus]
                          Download SDKs or use DIR and prepare the H2-Plus host.
@@ -33,7 +36,7 @@ Usage: ./ts_teleop COMMAND
   relay                  On Thor, wait for a Host PC and configure routing. Use sudo.
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start TeleImager on Thor. --check tests capture then exits.
-  camera stop            Stop cameras kept running by thor after XR exits.
+  camera stop            Alias for doctor thor --stop camera.
   camera recover         Check for camera users, restart Argus and test capture.
   xr [--host IP] [--record] [XR OPTIONS]
                          Move H2 arms to standby on launch. Press Space to track.
@@ -54,14 +57,14 @@ fail() {
 case "${1:-}:${2:-}" in
     setup:thor|doctor:thor|xr:*|camera:*|replay:*|check-recording:*)
         if [[ "$1" == setup || "$1" == doctor ]]; then
-            (( $# == 2 )) || fail "Usage: ./ts_teleop $1 thor"
+            [[ "$1" == doctor || $# == 2 ]] || fail "Usage: ./ts_teleop setup thor"
             [[ -f "$repo_dir/tools/doctor_thor.py" ]] ||
                 fail "Thor requires the full repository checkout. See QUICKSTART.md."
         fi
         if [[ -f "$site_dir/thor.env" ]]; then
             source "$site_dir/thor.env"
         fi
-        export XR_TELEOP_CERT XR_TELEOP_KEY TS_THOR_IP
+        export XR_TELEOP_CERT XR_TELEOP_KEY TS_THOR_IP WAVE_H2_IP
         export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
         export WAVE_XR_PYTHON TS_CAMERA_PYTHON
         if [[ -z "${WAVE_XR_PYTHON:-}" && -x "$site_dir/xr/bin/python" ]]; then
@@ -72,7 +75,7 @@ case "${1:-}:${2:-}" in
             if [[ "$1" == setup ]]; then
                 exec bash tools/setup_thor.sh
             fi
-            exec /usr/bin/python3 tools/doctor_thor.py
+            exec /usr/bin/python3 tools/doctor_thor.py "${@:3}"
         fi
         if [[ "$1" != camera && "${WAVE_XR_PYTHON:-}" == "$site_dir/xr/bin/python" ]]; then
             export LD_LIBRARY_PATH="$site_dir/dds/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -90,13 +93,6 @@ case "${1:-}" in
 esac
 
 case "${1:-help}" in
-    thor)
-        shift
-        [[ -f "$repo_dir/tools/thor_session.py" ]] ||
-            fail "Thor requires the full repository checkout. See QUICKSTART.md."
-        cd -- "$repo_dir"
-        exec /usr/bin/python3 -m tools.thor_session "$@"
-        ;;
     package)
         (( $# == 1 )) || fail "Usage: ./ts_teleop package"
         exec bash "$tools_dir/package_wave.sh"
@@ -254,7 +250,7 @@ print(load_config(sys.argv[1]).interface.sdk_root + "/lib")' "$left_config")"
         cd -- "$repo_dir"
         if [[ "${1:-}" == stop ]]; then
             (( $# == 1 )) || fail "Usage: ./ts_teleop camera stop"
-            exec /usr/bin/python3 -m tools.thor_session --stop-camera
+            exec /usr/bin/python3 tools/doctor_thor.py --stop camera
         fi
         if [[ "${1:-}" == recover ]]; then
             (( $# == 1 )) || fail "Usage: ./ts_teleop camera recover"

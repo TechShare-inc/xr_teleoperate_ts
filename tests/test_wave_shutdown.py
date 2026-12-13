@@ -11,7 +11,9 @@ import pytest
 
 
 @pytest.fixture
-def xr(monkeypatch):
+def xr(monkeypatch, tmp_path):
+    monkeypatch.setattr("tools.thor_services.SITE", tmp_path)
+    monkeypatch.setattr("tools.thor_services.camera_online", lambda host: True)
     for module in (
         "logging_mp", "unitree_sdk2py.core.channel", "unitree_sdk2py.idl.std_msgs.msg.dds_",
         "televuer", "teleimager.image_client", "sshkeyboard", "teleop.robot_control.robot_arm",

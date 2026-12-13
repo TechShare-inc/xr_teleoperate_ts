@@ -1,35 +1,18 @@
-"""Exercise the supervisor in a real foreground terminal with fake hardware."""
+"""Persistent services and the replay-only temporary relay."""
 
 import os
-import pty
 import signal
 import subprocess
-import time
+import sys
 from pathlib import Path
 
 import pytest
 
+from tools import thor_services as services
+
 ROOT = Path(__file__).resolve().parents[1]
-HARNESS = """
-import os, sys, fcntl, termios
-from pathlib import Path
-from tools import thor_session as session
-if not os.getenv("STOP_CAMERA"):
-    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-session.os.geteuid = lambda: 1000
-session.SITE = Path.cwd()
-session.LAUNCHER = Path.cwd() / "launcher"
-session.camera_online = lambda: Path("camera.ready").exists()
-session.relay_host = lambda: b"waiting" if Path("relay.ready").exists() else None
-if os.getenv("STOP_CAMERA"):
-    sys.exit(session.main(["--stop-camera"]))
-args = ["--record", "--task-name", "test demo"]
-if os.getenv("FAIL") == "direct":
-    args.append("--ee=sharpa")
-sys.exit(session.main(args))
-"""
 CHILD = """#!/usr/bin/python3
-import os, signal, sys, time, tty
+import sys
 from pathlib import Path
 name = sys.argv[1]
 def event(message):
@@ -39,163 +22,10 @@ event("starting")
 if name == "relay":
     assert sys.argv[2:] == ["--watch-stdin"]
     Path("relay.ready").touch()
-    if os.getenv("FAIL") == "relay":
-        while not Path("crash").exists():
-            time.sleep(.02)
-        print("relay lost")
-        sys.exit(4)
     assert sys.stdin.read() == ""
     Path("relay.ready").unlink()
-elif name == "camera":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    Path("camera.ready").touch()
-    if os.getenv("FAIL") == "startup":
-        print("wrist unavailable")
-        sys.exit(2)
-    print("[Image Server] Running...", flush=True)
-    try:
-        while os.getenv("FAIL") != "crash" or not Path("crash").exists():
-            time.sleep(.02)
-        sys.exit(3)
-    finally:
-        Path("camera.ready").unlink()
-        event("stopped")
-else:
-    expected = ["--record", "--task-name", "test demo"]
-    if os.getenv("FAIL") == "direct":
-        expected.append("--ee=sharpa")
-    assert sys.argv[2:] == expected
-    assert os.tcgetpgrp(0) == os.getpgrp()
-    tty.setcbreak(0)
-    try:
-        event("ready")
-        if os.getenv("FAIL") == "xr":
-            sys.exit(5)
-        while True:
-            key = os.read(0, 1)
-            event(repr(key))
-            if key == b"q":
-                break
-    except KeyboardInterrupt:
-        event("interrupted")
-    time.sleep(.1)
 event("stopped")
 """
-
-
-@pytest.mark.parametrize(
-    "action", ["direct", "external", "q", "ctrl-c", "crash", "startup", "conflict", "term", "relay", "xr"]
-)
-def test_session(tmp_path, action):
-    for name, code in [
-        ("launcher", CHILD),
-        (
-            "sudo",
-            '#!/bin/sh\n[ "$1" = -v ] && exit 0\n[ "$1" = -n ] || exit 1\nshift\nexec "$@"\n',
-        ),
-    ]:
-        if name == "sudo" and action == "direct":
-            continue
-        path = tmp_path / name
-        path.write_text(code)
-        path.chmod(0o755)
-    events = tmp_path / "events"
-    events.touch()
-    if action == "conflict":
-        (tmp_path / "relay.ready").touch()
-    if action == "external":
-        (tmp_path / "camera.ready").touch()
-        (tmp_path / "camera.pid").write_text(f"{os.getpid()} stale-run")
-
-    def stop():
-        return subprocess.run(
-            ["/usr/bin/python3", "-c", HARNESS], cwd=tmp_path, capture_output=True,
-            text=True, timeout=5, env={"PYTHONPATH": str(ROOT), "STOP_CAMERA": "1"},
-        )
-
-    def start():
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            ["/usr/bin/python3", "-c", HARNESS], cwd=tmp_path, stdin=slave,
-            start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, env={"PATH": str(tmp_path), "PYTHONPATH": str(ROOT), "FAIL": action},
-        )
-        return master, slave, process
-
-    master, slave, process = start()
-    try:
-        if action not in ("startup", "conflict"):
-            deadline = time.monotonic() + 5
-            while "xr ready" not in events.read_text() and process.poll() is None:
-                assert time.monotonic() < deadline
-                time.sleep(0.02)
-            if action == "direct":
-                assert "Thor session active" in stop().stderr
-            if action in ("crash", "relay"):
-                (tmp_path / "crash").touch()
-            elif action == "term":
-                process.terminate()
-            elif action != "xr":
-                os.write(master, b" r?hq" if action in ("q", "direct", "external") else b"\x03")
-        output = process.communicate(timeout=5)[0]
-        history = events.read_text()
-        if action == "external":
-            assert "Reusing external" in output
-            assert "camera starting" not in history
-            assert "started elsewhere" in stop().stderr
-            assert (tmp_path / "camera.ready").exists()
-            return
-        if action not in ("crash", "startup", "conflict"):
-            assert "camera stopped" not in history
-            assert (tmp_path / "camera.pid").exists()
-        if action == "direct":
-            assert process.returncode == 0, output
-            assert "relay" not in history and "Host PC" not in output
-            os.close(master)
-            os.close(slave)
-            master, slave, process = start()
-            deadline = time.monotonic() + 5
-            while events.read_text().count("xr ready") < 2:
-                assert time.monotonic() < deadline and process.poll() is None
-                time.sleep(.02)
-            os.write(master, b"q")
-            assert "Reusing cameras" in process.communicate(timeout=5)[0]
-            assert process.returncode == 0
-            assert events.read_text().count("camera starting") == 1
-            assert stop().returncode == 0
-            assert events.read_text().count("camera stopped") == 1
-            assert "No managed camera" in stop().stdout
-            return
-        if action == "conflict":
-            assert not history and "already running" in output
-            return
-        if action == "relay":
-            assert process.returncode != 0 and "relay lost" in output
-            assert "xr interrupted" in history
-            return
-        assert "relay stopped" in history, (history, output)
-        if action == "xr":
-            assert process.returncode == 5
-            return
-        if action == "startup":
-            assert "xr" not in history
-            assert "wrist unavailable" in output and "camera.log" in output
-            return
-        assert history.index("xr stopped") < history.index("relay stopped")
-        if action == "q":
-            assert process.returncode == 0, output
-            assert all(f"xr {bytes([key])!r}" in history for key in b" r?hq")
-        else:
-            assert process.returncode != 0
-            assert "xr interrupted" in history
-    finally:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        if (tmp_path / "camera.pid").exists():
-            stop()
-        os.close(master)
-        os.close(slave)
 
 
 def test_replay_reuses_running_relay(monkeypatch):
@@ -227,3 +57,158 @@ def test_replay_manages_missing_relay(tmp_path, monkeypatch):
             assert Path("relay.ready").exists()
             raise KeyboardInterrupt
     assert Path("events").read_text().splitlines() == ["relay starting", "relay stopped"]
+# Each invocation gets a fresh interpreter. Fake only hardware probes and systemd.
+HARNESS = """
+import sys, os, signal
+from pathlib import Path
+from tools import doctor_thor as doctor, thor_services as services
+services.SITE = Path.cwd()
+services.LAUNCHER = Path.cwd() / "launcher"
+services.camera_online = lambda *args: Path("camera.ready").exists()
+services.relay_host = lambda: b"waiting" if Path("relay.ready").exists() else None
+doctor.diagnostics = lambda: 0
+doctor.runtime_status = lambda: None
+doctor.os.geteuid = lambda: 1000
+if sys.argv[1:2] == ["xr"]:
+    with services.session_lock():
+        services.require_services("localhost", True)
+        print("ready", flush=True)
+        if sys.argv[2] == "crash":
+            os._exit(5)
+        if sys.argv[2] == "wait":
+            signal.pause()
+        sys.exit(0)
+sys.exit(doctor.main(sys.argv[1:]))
+"""
+
+FAKE = """#!/usr/bin/python3
+import os, sys, time, signal, subprocess
+from pathlib import Path
+command = Path(sys.argv[0]).name
+if command == "systemctl":
+    assert sys.argv[1] == "show"
+    print(Path("relay.pid").read_text() if Path("relay.pid").exists() else 0)
+elif command == "sudo":
+    if sys.argv[1] == "systemd-run":
+        assert sys.argv[-1] == "relay"
+        Path("unit").write_text(sys.argv[sys.argv.index("--unit")+1])
+        child = subprocess.Popen(sys.argv[-2:], start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        Path("relay.pid").write_text(str(child.pid))
+    else:
+        assert sys.argv[1:] == ["systemctl", "stop", Path("unit").read_text()]
+        os.kill(int(Path("relay.pid").read_text()), signal.SIGTERM)
+        while Path("relay.ready").exists():
+            time.sleep(.01)
+        Path("relay.pid").unlink()
+else:
+    service = sys.argv[1]
+    if os.getenv("FAIL") == service:
+        sys.exit("startup failed")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    ready = Path(service + ".ready")
+    try:
+        ready.write_text(str(os.getpid()))
+        print("[Image Server] Running...", flush=True)
+        signal.pause()
+    finally:
+        ready.unlink()
+"""
+
+
+@pytest.fixture
+def invoke(tmp_path):
+    for name in ("launcher", "systemctl", "sudo"):
+        path = tmp_path / name
+        path.write_text(FAKE)
+        path.chmod(0o755)
+
+    def run(*args, wait=True, fail=""):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", HARNESS, *args], cwd=tmp_path, start_new_session=True,
+            env={"PYTHONPATH": str(ROOT), "PATH": str(tmp_path), "FAIL": str(fail)},
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if not wait:
+            return proc
+        output = proc.communicate(timeout=8)[0]
+        assert bool(proc.returncode) == bool(fail), output
+        return output
+
+    yield run
+    for name in ("camera", "relay"):
+        ready = tmp_path / (name + ".ready")
+        if ready.exists() and (tmp_path / (name + ".pid")).exists():
+            os.kill(int(ready.read_text()), signal.SIGTERM)
+
+
+def test_persistent_services(tmp_path, invoke):
+    def pids():
+        return [(tmp_path / (name + ".ready")).read_text() for name in ("camera", "relay")]
+
+    invoke()
+    original = pids()
+    invoke()
+    status = invoke("--status")
+    assert all("PID " + pid in status for pid in original)
+    for action in ("q", "crash", "q"):
+        invoke("xr", action, fail=action == "crash")
+        assert original == pids()
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        xr = invoke("xr", "wait", wait=False)
+        try:
+            assert xr.stdout.readline().strip() == "ready"
+            for option in ("--restart", "--stop"):
+                assert "XR or doctor active" in invoke(option, fail="lock")
+            os.killpg(xr.pid, sig)
+            xr.wait(timeout=5)
+            assert original == pids()
+        finally:
+            if xr.poll() is None:
+                xr.kill()
+                xr.wait()
+    invoke("--restart", "relay")
+    camera, relay = pids()
+    assert camera == original[0] and relay != original[1]
+    invoke("--restart", "camera")
+    assert pids()[0] != camera and pids()[1] == relay
+    invoke("--stop", "camera")
+    assert not (tmp_path / "camera.ready").exists() and (tmp_path / "relay.ready").exists()
+    invoke("--stop")
+    assert not (tmp_path / "relay.ready").exists()
+    invoke("--stop")
+
+
+def test_external_and_stale(tmp_path, invoke):
+    (tmp_path / "camera.pid").write_text(f"{os.getpid()} old")
+    for name in ("camera", "relay"):
+        (tmp_path / (name + ".ready")).touch()
+    invoke()
+    assert not (tmp_path / "camera.pid").exists()
+    for name in ("camera", "relay"):
+        assert "started elsewhere" in invoke("--stop", name, fail="external")
+        assert (tmp_path / (name + ".ready")).exists()
+
+
+def test_startup_failure(tmp_path, invoke):
+    assert "startup failed" in invoke(fail="camera")
+    assert not (tmp_path / "camera.pid").exists()
+    assert not (tmp_path / "relay.pid").exists()
+
+
+def test_direct_and_remote_checks(monkeypatch):
+    monkeypatch.setattr(services, "camera_online", lambda host: host == "camera")
+    monkeypatch.setattr(services, "relay_host", lambda: None)
+    services.require_services("camera", False)
+    with pytest.raises(RuntimeError, match="Relay unavailable"):
+        services.require_services("camera", True)
+    with pytest.raises(RuntimeError, match="Camera unavailable"):
+        services.require_services("other", False)
+
+def test_stop_all_preserves_external_relay(tmp_path, invoke):
+    (tmp_path / "relay.ready").touch()
+    invoke()
+    assert (tmp_path / "camera.ready").exists()
+    assert "Leaving external relay" in invoke("--stop")
+    assert (tmp_path / "relay.ready").exists()
+    assert not (tmp_path / "camera.ready").exists()

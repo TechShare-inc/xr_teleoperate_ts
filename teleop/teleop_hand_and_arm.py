@@ -279,6 +279,16 @@ if __name__ == '__main__':
         if not math.isfinite(args.wave_max_sample_age) or args.wave_max_sample_age <= 0:
             parser.error("--wave-max-sample-age must be finite and positive.")
 
+    if live_h2:
+        from tools.thor_services import require_services, session_lock
+
+        try:
+            # Keep the lock through shutdown, including the return to standby.
+            thor_lock = session_lock()
+            require_services(args.img_server_ip, args.wave_remote and args.wave_host is None)
+        except (OSError, RuntimeError) as error:
+            parser.error(str(error))
+
     direct_xr = args.ee == "sharpa"
     wave_keyboard = args.arm == "H2" and (args.wave_remote or direct_xr) and not args.ipc
     session_failure = None
@@ -1081,4 +1091,6 @@ if __name__ == '__main__':
             logger_mp.error(f"Failed to close recorder: {e}")
             exit_status = 1
         logger_mp.info("XR session closed." if not exit_status else "XR session closed with errors.")
+        if live_h2:
+            thor_lock.close()
         exit(exit_status)

@@ -39,15 +39,18 @@ def test_wait_does_not_fail_installation(monkeypatch, capsys):
     monkeypatch.setattr(doctor, "initialize_cameras", lambda ids: initialized.append(ids))
     monkeypatch.setattr(doctor, "run", lambda *args: "[]")
     monkeypatch.setattr(doctor.shutil, "which", lambda cmd: cmd)
-    monkeypatch.setattr(doctor.socket, "create_connection", offline)
-    assert doctor.main(provision=True) == 0
+    monkeypatch.setattr(doctor, "camera_online", lambda: False)
+    assert doctor.main(["--provision"]) == 0
     assert "WAIT" not in capsys.readouterr().out
     assert initialized == []
-    assert doctor.main() == 0
+    monkeypatch.setattr(doctor, "relay_host", lambda: None)
+    assert doctor.main(["--check"]) == 1
+    assert initialized == []
+    assert doctor.diagnostics() == 1
     assert "[WAIT] Left wrist /dev/video900" in capsys.readouterr().out
     assert initialized == [[900, 901]]
     monkeypatch.setattr(doctor, "xr_check", offline)
-    assert doctor.main() == 1
+    assert doctor.diagnostics() == 1
     assert "[FAIL] XR" in capsys.readouterr().out
 
 

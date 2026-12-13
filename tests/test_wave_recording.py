@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize("tabletop", [False, True])
 def test_dual_wave_recording_loses_right_action(monkeypatch, tmp_path, tabletop):
+    monkeypatch.setattr("tools.thor_services.SITE", tmp_path)
+    monkeypatch.setattr("tools.thor_services.camera_online", lambda host: True)
     for module in (
         "unitree_sdk2py.core.channel",
         "unitree_sdk2py.idl.std_msgs.msg.dds_",

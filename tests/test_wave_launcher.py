@@ -115,10 +115,12 @@ def test_camera_recover_dispatches_without_forwarding_to_teleimager(launch, tmp_
     (tools / "camera_recover.py").write_text(
         'import json, os, sys\nprint(json.dumps([os.getcwd(), "recover", *sys.argv[1:]]))\n'
     )
-    (tools / "thor_session.py").write_text(
+    (tools / "doctor_thor.py").write_text(
         'import json, os, sys\nprint(json.dumps([os.getcwd(), *sys.argv[1:]]))\n'
     )
-    assert launch("camera", "stop") == (tmp_path, ["--stop-camera"])
+    assert launch("camera", "stop") == (tmp_path, ["--stop", "camera"])
+    assert launch("doctor", "thor", "--restart", "relay") == (tmp_path, ["--restart", "relay"])
+    launch("thor", status=2)
     launch("camera", "stop", "--invalid", status=2)
     assert launch("camera", "recover") == (tmp_path, ["recover"])
     launch("camera", "recover", "--invalid", status=2)
