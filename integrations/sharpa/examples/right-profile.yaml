@@ -110,7 +110,6 @@ stop_sequence:
 seed_wait_s: 0.02
 enable_ack_timeout_s: 0.8
 disable_ack_timeout_s: 0.8
-feedback_limit_tolerance_rad: 0.0
 optimizer_asset_manifest:
   include/hand_retargeting_optimizer.so: e31cbb8d9d45f2005b130f5761151d675d4f841743d23fb593dd7ad52c872c8b
   include/hand_kinematic_casadi.so: a6b8d185f7127d322e6b58dbbe9c4c02e0478bb6cc6d92d7429dc3b042315ec8

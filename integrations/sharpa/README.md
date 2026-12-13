@@ -46,7 +46,7 @@ For an existing Linux x86-64 deployment using the pinned MANUS 3.1.1 binding, ru
 
 The Host PC runs Sharpa’s native V4 optimizer. Use the V4 bundle built for the host architecture and Python 3.10. The evaluated bundle targets Linux x86-64. Set `sharpa.retargeting.assets_dir` to the bundle root. The backend defaults to `v4`.
 
-For bench testing, a hardware profile can set `feedback_limit_tolerance_rad` to allow measured joint positions to overshoot its limits while armed. The default is zero. The neutral seed and commanded targets still use the profile's `lower` and `upper` bounds.
+The Wave controller reports measured joint angles unchanged, even outside the profile's command range. This also applies during connection, neutral checks and arming. Existing profiles may keep `feedback_limit_tolerance_rad` but the controller ignores it. Hardware target bounds, velocity limits, optional SDK offset envelopes, feedback freshness and finite-value checks still apply.
 
 ### Wireless glove through MANUS Core on Windows
 

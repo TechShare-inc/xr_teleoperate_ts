@@ -388,21 +388,39 @@ def test_wave_skips_failed_solve_without_renewing_deadline(mock_wave_node, recov
         interface.disarm.assert_called_once()
 
 
-def test_wave_poc_tolerance_only_accepts_armed_feedback(monkeypatch):
+@pytest.mark.parametrize("with_offsets", [False, True])
+def test_wave_feedback_is_not_a_command(monkeypatch, with_offsets):
     from dexim.core.robot_interface import JointCommand
     from dexim.sharpa.interface import sharpa_interface as interface_module
     from dexim.sharpa.interface.backend import MockBackend
     from dexim.sharpa.model import mock_model
 
-    model = mock_model()
+    model = mock_model("right")
+    ring = model.names.index("right_ring_PIP")
+    model.lower[ring], model.upper[ring] = 0.0, 1.6581
     profile = {
-        "serial": "test-wave", "side": "left", "firmware": "test",
+        "serial": "test-wave", "side": "right", "firmware": "test",
         "arm_sequence": ["verify_source", "verify_mode", "seed", "enable"],
         "stop_sequence": ["disable"], "joint_names": model.names,
         "lower": model.lower, "upper": model.upper, "max_velocity": model.max_velocity,
-        "feedback_limit_tolerance_rad": math.radians(5),
+        "feedback_limit_tolerance_rad": 0.0,
     }
-    backend = MockBackend()
+    if with_offsets:
+        profile.update(max_target_offset=np.ones(22), max_feedback_offset=np.ones(22))
+
+    class Backend(MockBackend):
+        def arm(self):
+            super().arm()
+            return self.q.copy()
+
+        def limit_target(self, q):
+            return q
+
+        def check_neutral(self, armed):
+            assert armed == self.armed
+
+    backend = Backend()
+    backend.q[ring] = -0.0011
     monkeypatch.setattr(interface_module, "NativeBackend", lambda *_: backend)
     interface = interface_module.SharpaInterface(
         model, serial="test-wave", sdk_root="unused", profile=profile,
@@ -410,24 +428,21 @@ def test_wave_poc_tolerance_only_accepts_armed_feedback(monkeypatch):
     )
     try:
         interface.connect()
+        interface.check_neutral()
         interface.arm(1)
-        backend.q[0] = model.upper[0] + math.radians(2)
+        assert interface.read().q[ring] == pytest.approx(-0.0011)
+        interface.write(JointCommand(q=np.zeros(22), stamp=time.time()))
+        assert backend.q[ring] == 0
+        backend.q[ring] = model.upper[ring] + math.radians(6)
         measured = interface.read()
-        assert measured.q[0] == pytest.approx(backend.q[0])
+        assert measured.q[ring] == pytest.approx(backend.q[ring])
         with pytest.raises(ValueError, match="joint position exceeds"):
             interface.write(JointCommand(q=measured.q, stamp=time.time()))
-
         interface.disarm()
-        with pytest.raises(ValueError, match="left_thumb_CMC_FE.*2[.]00 degrees outside range before enabling"):
+        assert interface.read().q[ring] == pytest.approx(backend.q[ring])
+        assert interface.fault is None
+        backend.q[ring] = np.nan
+        with pytest.raises(ValueError, match="22 finite values"):
             interface.read()
-
-        backend.q[0] = 0.0
-        interface.disconnect()
-        interface.connect()
-        interface.arm(interface.generation + 1)
-        backend.q[0] = model.upper[0] + math.radians(6)
-        with pytest.raises(ValueError, match="feedback for left_thumb_CMC_FE"):
-            interface.read()
-        assert interface.fault is not None
     finally:
         interface.close()

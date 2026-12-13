@@ -67,9 +67,6 @@ def _profile_model(profile, serial: str, side: str):
         value = profile.get(key, default)
         if type(value) not in (int, float) or not np.isfinite(value) or value <= 0:
             raise ValueError(f"profile {key} must be finite and positive")
-    tolerance = profile.get("feedback_limit_tolerance_rad", 0.0)
-    if type(tolerance) not in (int, float) or not np.isfinite(tolerance) or tolerance < 0:
-        raise ValueError("profile feedback_limit_tolerance_rad must be finite and nonnegative")
     model = SharpaModel(
         side,
         tuple(profile["joint_names"]),
@@ -128,7 +125,6 @@ class SharpaInterface:
         self._profile = profile
         self._hardware = backend_factory is None
         self._limit_target_offset = self._hardware and "max_target_offset" in (profile or {})
-        self._feedback_limit_tolerance_rad = 0.0
         if backend_factory is None:
             if sdk_root is None or profile is None:
                 raise ValueError("hardware requires external SDK root and profile")
@@ -142,7 +138,6 @@ class SharpaInterface:
                 or qualified.sdk_names != model.sdk_names
             ):
                 raise ValueError("hardware model must match qualified profile exactly")
-            self._feedback_limit_tolerance_rad = profile.get("feedback_limit_tolerance_rad", 0.0)
 
             def backend_factory():
                 if sdk_session is None:
@@ -345,20 +340,8 @@ class SharpaInterface:
         stamp = sample[2] if len(sample) == 3 else time.time()
         now = time.monotonic()
         q = self.model.from_sdk(q_sdk)
-        # Before arming, enforce the nominal bounds on the measured seed.
-        # While tracking, allow the motor feedback to briefly overshoot a target.
-        tolerance = self._feedback_limit_tolerance_rad if self._armed else 0.0
-        excess = np.maximum(self.model.lower - q, q - self.model.upper)
-        index = int(np.argmax(excess))
-        if excess[index] > tolerance:
-            raise ValueError(
-                f"joint position exceeds configured model limits: feedback for "
-                f"{self.model.names[index]} was {q[index]:.4f} rad "
-                f"(bounds {self.model.lower[index]:.4f} to {self.model.upper[index]:.4f} rad, "
-                f"feedback tolerance {tolerance:.4f} rad), "
-                f"{np.degrees(excess[index]):.2f} degrees outside range"
-                + ("" if self._armed else " before enabling. Check the resting pose and device profile.")
-            )
+        # SDK observations are measurements, including encoder excursions
+        # beyond the commanded range. Keep them intact for telemetry.
         if token != self._sample_token or self._state is None:
             self._sample_token, self._sample_at = token, now
             self._state = JointState(q, np.full(22, np.nan), np.full(22, np.nan), stamp)
@@ -438,7 +421,7 @@ class SharpaInterface:
             if self._fault or self._stop_pending:
                 raise RuntimeError("Wave neutral blocked by fault or pending stop")
             self.model.validate(np.zeros(22))
-            self.model.validate(self._sample().q)
+            self._sample()
             if self._hardware:
                 self._backend.check_neutral(self._armed)
             return
@@ -467,11 +450,9 @@ class SharpaInterface:
                     raise RuntimeError("fault prevents arm")
             self.stop_acknowledged = False
             sdk_seed = self._backend.arm()
-            armed_q = (
-                self.model.validate(self.model.from_sdk(sdk_seed))
-                if self._limit_target_offset
-                else seed.q.copy()
-            )
+            measured = self.model.from_sdk(sdk_seed) if self._limit_target_offset else seed.q
+            # Only the command ramp starts inside the hardware target range.
+            armed_q = np.clip(measured, self.model.lower, self.model.upper)
             with self._condition:
                 if req.value != self._generation or self._stop_pending:
                     raise CommandDiscarded("arm completion superseded by stop")
