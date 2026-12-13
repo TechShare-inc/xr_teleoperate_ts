@@ -19,6 +19,7 @@ class ReplayControls:
     def __init__(self):
         self.phase = "standby"
         self.prepare_wave = False
+        self.loop = False
         self.frame = 0
         self.quit = False
         self.browse = False
@@ -35,11 +36,14 @@ class ReplayControls:
             keys = f"[Space] {action}  [+/-] speed  [B] browse"
         elif self.phase == "connecting":
             keys = "[B] browse"
+        elif self.phase == "homing":
+            keys = "[H] cancel repeat"
         else:
             keys = "[Space] pause/resume  [H] home"
+        loop = "ON" if self.loop else "off"
         print(
             f"\n[{self.phase.upper()}] {self.speed:g}x  Frame {self.frame}/{len(self.stamps)}  "
-            f"{keys}  [Q] exit  [?] status",
+            f"{keys}  [L] loop {loop}  [Q] exit  [?] status",
             flush=True,
         )
 
@@ -72,11 +76,17 @@ class ReplayControls:
         elif key in ("+", "=", "-") and self.phase == "standby":
             self.speed = adjust_speed(self.speed, key)
             self.status()
+        elif key == "l" and self.phase in ("standby", "playing", "paused"):
+            self.loop = not self.loop
+            self.status()
         elif key == "q":
             self.quit = True
         elif key == "?":
             self.status()
+        elif key in ("h", "l") and self.phase == "homing":
+            self.loop = False
         elif key == "h" and self.phase in ("playing", "paused"):
+            self.loop = False
             self.phase = "homing"
         elif key == " ":
             # Terminals send characters without key-up events.

@@ -627,7 +627,7 @@ episode="teleop/utils/data/pick cube/episode_0000"
 ./ts_teleop replay "$episode" --speed 0.5
 ```
 
-`--visualize` opens Rerun offline with images and joint plots. Physical replay waits for **Space** in an interactive terminal. Press **Space** again to pause or resume. **H** ends the run and **Q** exits. At the last frame or on **H** or **Q**, replay waits for Wave standby confirmation before returning the arms home. Unless quitting, it then waits for **Space** to replay the same episode from fresh measurements.
+`--visualize` opens Rerun offline with images and joint plots. Physical replay waits for **Space** in an interactive terminal. Press **Space** again to pause or resume. **H** ends the run and **Q** exits. At the last frame or on **H** or **Q**, replay waits for Wave standby confirmation before returning the arms home. By default, a confirmed return leads to standby. Use `--loop` or **L** to repeat the selected episode from fresh measurements immediately after each confirmed return. **H** cancels looping. If home is unconfirmed, replay cancels looping and returns to the recording browser with a warning unless you requested **Q**.
 
 Ctrl+C and faults stop playback without starting a home movement. Wait for cleanup to finish. Replay requests Wave standby when active and closes the H2 DDS channels. Physical H2 replay defaults to `--motion` and releases its arm command weight on exit. Explicit `--debug` requires an existing debug session with no WBC handoff. If standby is unconfirmed, check the hardware state before restarting.
 

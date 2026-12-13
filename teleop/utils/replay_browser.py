@@ -132,7 +132,10 @@ class Browser:
                 0,
             )
             while True:
-                current = self.draw(screen, items, index, mode, args.speed)
+                label = mode
+                if not args.visualize:
+                    label += "  [L] Loop " + ("ON" if args.loop else "off")
+                current = self.draw(screen, items, index, label, args.speed)
                 if current:
                     self.selected[self.folder] = current.path
                 key = screen.getch()
@@ -141,6 +144,9 @@ class Browser:
                 self.message = ""
                 if key in (ord("q"), ord("Q")):
                     return None
+                if key in (ord("l"), ord("L")) and not args.visualize:
+                    args.loop = not args.loop
+                    continue
                 if key in (ord("r"), ord("R")):
                     self.cache.clear()
                     break

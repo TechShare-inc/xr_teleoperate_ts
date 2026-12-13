@@ -46,8 +46,8 @@ Usage: ./ts_teleop COMMAND
   check-recording        Test three-camera recording on Thor without robot control.
   record zip TASK [OPTIONS]
                          Archive a saved task and all its episodes.
-  replay [EPISODE] [OPTIONS]
-                         Browse or replay a path. Space connects Wave, then starts motion. B browses, Q exits.
+  replay [EPISODE] [--loop] [OPTIONS]
+                         Browse or replay a path. Space connects Wave, then starts motion. L toggles loop, H homes, B browses, Q exits.
 
 Local settings live in .local/teleop/host.env or .local/teleop/thor.env.
 EOF

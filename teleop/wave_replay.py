@@ -232,6 +232,10 @@ def _steps(current, actions, stamps, speed):
         previous = target
 
 
+class HomeUnconfirmed(RuntimeError):
+    """Recoverable position timeout with healthy DDS and hands in standby."""
+
+
 def return_home(arm, dynamics, remote, controls):
     controls.phase = "homing"
     arm.hold_current_pose()
@@ -265,10 +269,14 @@ def return_home(arm, dynamics, remote, controls):
             raise KeyboardInterrupt
         arm.ctrl_dual_arm(q, tau)
     check_return()
-    if not arm.ctrl_dual_arm_go_home(release=False, check=check_return):
-        raise RuntimeError("H2 home position was not confirmed")
+    confirmed = arm.ctrl_dual_arm_go_home(release=False, check=check_return)
     check_return()
+    if not confirmed:
+        controls.loop = False
+        print("Warning: H2 home position was not confirmed. Stopping replay.", flush=True)
+        return False
     print("H2 home confirmed.", flush=True)
+    return True
 
 
 def replay(args, actions, stamps):
@@ -280,6 +288,7 @@ def replay(args, actions, stamps):
     )
     with keyboard() as controls, ExitStack() as connections:
         controls.speed = args.speed
+        controls.loop = getattr(args, "loop", False)
         controls.stamps = stamps
         remote = None
         if not args.arm_only:
@@ -298,7 +307,7 @@ def replay(args, actions, stamps):
             if controls.poll():
                 return controls.browse
         if not controls.wait_for_start():
-            args.speed = controls.speed
+            args.speed, args.loop = controls.speed, controls.loop
             return controls.browse
 
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize
@@ -323,7 +332,7 @@ def replay(args, actions, stamps):
                 break
             print("H2 ready. Press Space again to start replay.", flush=True)
             if not controls.wait_for_start():
-                args.speed = controls.speed
+                args.speed, args.loop = controls.speed, controls.loop
                 return controls.browse
             active_mode = switcher.require_mode(True)
         print(f"Unitree mode: {active_mode}. No controller switch requested.")
@@ -338,16 +347,26 @@ def replay(args, actions, stamps):
             shutdown.callback(connections.close)
             shutdown.callback(arm.hold_current_pose)
             while not controls.poll():
+                controls.frame = 0
                 initial = arm.get_current_dual_arm_q()
                 arm.ctrl_dual_arm(initial, dynamics(initial))
                 if not play(
                     arm, dynamics, remote, actions, stamps, controls.speed, controls
                 ):
                     break
-                return_home(arm, dynamics, remote, controls)
-                if controls.quit or not controls.wait_for_start(arm):
+                completed = controls.phase == "playing"
+                if not return_home(arm, dynamics, remote, controls) and not controls.quit:
+                    args.speed, args.loop = controls.speed, False
+                    raise HomeUnconfirmed("H2 home position was not confirmed. Check the arms before restarting.")
+                if controls.quit:
                     break
-        args.speed = controls.speed
+                if completed and controls.loop:
+                    # Homing latches poll() until the next pass is explicitly prepared.
+                    controls.phase = "starting"
+                    print("Looping from measured positions.", flush=True)
+                elif not controls.wait_for_start(arm):
+                    break
+        args.speed, args.loop = controls.speed, controls.loop
         return controls.browse
 
 
@@ -393,10 +412,11 @@ def run_session(args):
                 # Leave cbreak mode before sudo asks for a password.
                 with keyboard() as controls:
                     controls.prepare_wave = True
+                    controls.loop = args.loop
                     controls.speed = args.speed
                     controls.stamps = stamps
                     connect = controls.wait_for_start()
-                    args.speed = controls.speed
+                    args.speed, args.loop = controls.speed, controls.loop
                     browse = controls.browse
                 if connect:
                     from tools.thor_session import replay_relay
@@ -404,13 +424,19 @@ def run_session(args):
                     relay_ready = True
                 elif not browse:
                     return
-            if not browse and not replay(args, actions, stamps):
-                return
+            warning = ""
+            if not browse:
+                try:
+                    if not replay(args, actions, stamps):
+                        return
+                except HomeUnconfirmed as exc:
+                    warning = str(exc)
             if not browsing:
                 browser = Browser(directory.resolve().parent.parent, load_episode)
                 browser.folder = directory.resolve().parent
                 browser.selected[browser.folder] = directory.resolve()
                 browser.selected[browser.root] = browser.folder
+            browser.message = warning
             path = None
 
 
@@ -440,6 +466,8 @@ def main(argv=None):
     parser.add_argument(
         "--speed", type=float, default=1, help="Playback factor (maximum 1 on hardware)"
     )
+    parser.add_argument("--loop", action="store_true",
+                        help="Repeat physical replay after each confirmed home return (L toggles)")
     parser.add_argument("--network-interface", help="CycloneDDS network interface")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--motion", action="store_true", default=True,
@@ -447,6 +475,8 @@ def main(argv=None):
     mode.add_argument("--debug", action="store_false", dest="motion",
                       help="Require operator-selected debug mode before low-level replay")
     args = parser.parse_args(argv)
+    if args.loop and args.visualize:
+        parser.error("--loop applies to physical replay only")
     if (
         not math.isfinite(args.speed)
         or args.speed <= 0

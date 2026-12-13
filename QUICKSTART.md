@@ -205,9 +205,15 @@ The relay stays up across episodes. **B** goes back to the browser. **Q** stops 
 | + / − | Adjust speed in the browser or standby in 0.1× steps, up to 1× for physical replay. |
 | B | In standby, close the current replay session and return to the same folder. |
 | Space | Follow the standby prompt to connect or start motion, then pause or resume. During pause, arms and hands keep their last targets and Wave motors stay enabled. |
-| H or last frame | Request Wave standby, then return the arms home and wait for Space to replay the same episode. |
+| L | Toggle looping in the browser, standby, playback or pause. During homing, cancel the next repeat. |
+| H | Cancel looping, request Wave standby, return the arms home and wait for Space. |
+| Last frame | Request Wave standby and return the arms home. After confirmed home, repeat automatically if looping is on. Otherwise wait for Space. |
 | Q | Finish the same return and exit. In standby, exit immediately. During return, wait for it to finish. |
 | ? | Show playback state, frame and keys. |
+
+**Repeat one episode** with `./ts_teleop replay --loop --speed 0.5 --network-interface eth10` or press **L** in the picker. Looping defaults to off. The first start still requires Space. With looping on, the robot can move again immediately after each confirmed home return. Each pass approaches the first frame from measured positions. Press **L** during playback to finish this pass without repeating, or **H** to end the pass early and return home.
+
+If the H2 arms time out before home is confirmed, replay cancels the loop, releases the session and returns to the same episode in the browser with a warning. Check the arm position before restarting. A pending **Q** still exits. DDS faults and failed Wave standby remain errors.
 
 If Wave standby is unconfirmed, replay skips homing and reports an error. Ctrl+C interrupts playback or homing and requests cleanup. Wait for shutdown to finish. Use **Q** for a normal exit.
 

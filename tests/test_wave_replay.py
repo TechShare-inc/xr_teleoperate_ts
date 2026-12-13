@@ -414,3 +414,93 @@ def test_cancel_while_connecting_never_starts_motion(monkeypatch, key):
     monkeypatch.setitem(sys.modules, "teleop.robot_control.remote_wave", SimpleNamespace(RemoteWaveController=connect))
     args = SimpleNamespace(arm_only=False, speed=0.5, host=None)
     assert replay.replay(args, [None], [0]) == (key == "b")
+
+
+@pytest.mark.parametrize("stop", ["timeout", "home", "quit", "feedback"])
+def test_loop_recovery_and_cleanup(monkeypatch, tmp_path, episode, stop):
+    directory = tmp_path / "demo" / "episode_0001"
+    directory.mkdir(parents=True)
+    (directory / "data.json").write_text(json.dumps(episode))
+    arm = Mock()
+    arm.get_current_dual_arm_q.return_value = np.zeros(14)
+    remote = Mock()
+    remote.standby.return_value = True
+    switcher = Mock()
+    switcher.wait_for_h2_arm_sdk.return_value = False
+    for name, attrs in (
+        ("unitree_sdk2py.core.channel", {"ChannelFactoryInitialize": Mock()}),
+        ("teleop.robot_control.robot_arm", {"H2_ArmController": Mock(return_value=arm)}),
+        ("teleop.robot_control.remote_wave", {"RemoteWaveController": Mock(return_value=remote)}),
+        ("teleop.utils.motion_switcher", {"MotionSwitcher": lambda: switcher}),
+    ):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attrs))
+    monkeypatch.setattr(replay, "arm_dynamics", lambda _: lambda q: np.zeros(14))
+    monkeypatch.setattr(replay, "measured_hands", lambda *_: ([0.0] * 22, [0.0] * 22))
+    monkeypatch.setattr(replay, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+    controls = ReplayControls()
+    monkeypatch.setattr(replay, "keyboard", lambda: nullcontext(controls))
+
+    def poll():
+        if controls.phase == "standby":
+            if arm.ctrl_dual_arm_go_home.call_count:
+                assert stop == "home" and not controls.loop
+                controls.press("q")
+            else:
+                assert controls.loop
+                controls.press(" ")
+        if controls.phase == "playing" and remote.replay_start.call_count == 2 and stop == "home":
+            controls.press("h")
+        return controls.quit or controls.phase == "homing"
+
+    controls.poll = poll
+
+    def home(**kwargs):
+        count = arm.ctrl_dual_arm_go_home.call_count
+        assert count <= 2
+        if count == 1:
+            return True
+        if stop == "quit":
+            controls.press("q")
+        if stop == "feedback":
+            arm.check_replay.side_effect = RuntimeError("DDS feedback stopped")
+        return stop == "home"
+
+    arm.ctrl_dual_arm_go_home.side_effect = home
+    picker = Mock()
+
+    def choose(browser, args):
+        assert stop == "timeout" and not args.loop
+        assert "home position was not confirmed" in browser.message
+        assert browser.selected[browser.folder] == directory
+        arm.close.assert_called_once()
+        picker()
+
+    monkeypatch.setattr(replay.Browser, "choose", choose)
+    argv = [str(directory), "--host", "localhost", "--loop"]
+    if stop == "feedback":
+        with pytest.raises(SystemExit) as exc:
+            replay.main(argv)
+        assert exc.value.code == 1
+    else:
+        replay.main(argv)
+    assert picker.call_count == int(stop == "timeout")
+    assert remote.replay_start.call_count == remote.standby.call_count == 2
+    assert arm.ctrl_dual_arm_go_home.call_count == 2
+    arm.release_motion_control.assert_called_once()
+    arm.close.assert_called_once()
+    remote.close.assert_called_once()
+
+
+def test_loop_key_during_play_and_return():
+    controls = ReplayControls()
+    assert not controls.loop
+    for phase in ("standby", "playing", "paused"):
+        controls.phase = phase
+        controls.press("l")
+        assert controls.loop and controls.phase == phase
+        controls.press("l")
+        assert not controls.loop
+    controls.loop = True
+    controls.phase = "homing"
+    controls.press("l")
+    assert not controls.loop and controls.phase == "homing"
