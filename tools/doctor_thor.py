@@ -41,7 +41,7 @@ for side in ("left", "right"):
     camera = config[side + "_wrist_camera"]
     if camera["type"] == "gstreamer" and camera.get("source") == "v4l2":
         if camera.get("enable_zmq") or camera.get("enable_webrtc"):
-            wrists.append([side, int(camera["video_id"]), *camera["image_shape"]])
+            wrists.append([side, int(camera["video_id"]), *camera.get("capture_shape", camera["image_shape"])])
 print(json.dumps(wrists))
 """
 
@@ -125,7 +125,7 @@ def system_check():
     ]
     if missing:
         raise ValueError("Missing " + ", ".join(missing))
-    for plugin in ("nvarguscamerasrc", "nvvidconv", "v4l2src"):
+    for plugin in ("nvarguscamerasrc", "nvvidconv", "v4l2src", "videoscale"):
         run("gst-inspect-1.0", plugin)
     return "network tools and GStreamer plugins"
 

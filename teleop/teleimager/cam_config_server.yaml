@@ -38,8 +38,10 @@ head_camera:
   source: argus
 
   # Image Format
-  # image resolution: [height, width]
-  image_shape: [1080, 1920]
+  # [height, width] for native capture and published frames respectively
+  capture_shape: [1080, 1920]
+  image_shape: [720, 1280]  # balanced
+  low_shape: [540, 960]
   binocular: false
   # frame per second
   fps: 30
@@ -73,7 +75,9 @@ left_wrist_camera:
   type: gstreamer
   source: v4l2
   warmup_frames: 90
-  image_shape: [1536, 1920]
+  capture_shape: [1536, 1920]
+  image_shape: [768, 960]  # balanced
+  low_shape: [512, 640]
   binocular: false
   fps: 30
   video_id: 2
@@ -92,7 +96,9 @@ right_wrist_camera:
   type: gstreamer
   source: v4l2
   warmup_frames: 90
-  image_shape: [1536, 1920]
+  capture_shape: [1536, 1920]
+  image_shape: [768, 960]  # balanced
+  low_shape: [512, 640]
   binocular: false
   fps: 30
   video_id: 3

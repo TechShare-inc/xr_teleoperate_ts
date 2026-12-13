@@ -60,7 +60,8 @@ def test_disconnect_clears_bgr_and_recovery_gets_new_timestamp(client, monkeypat
             sub.stop()
 
 
-def test_gstreamer_wrist_stall(client, monkeypatch):
+@pytest.mark.parametrize("capture_shape", [None, (96, 128)])
+def test_gstreamer_wrist_stall(client, monkeypatch, capture_shape):
     """Feed a synthetic UYVY source through the actual camera and JPEG pipeline."""
     pytest.importorskip("aiortc")
     gi = pytest.importorskip("gi")
@@ -76,11 +77,16 @@ def test_gstreamer_wrist_stall(client, monkeypatch):
     def synthetic(pipeline):
         source, rest = pipeline.split(" ! ", 1)
         assert source == "v4l2src device=/dev/video2"
+        if capture_shape:
+            assert "format=UYVY,width=128,height=96,framerate=30/1 ! videoscale" in rest
+        else:
+            assert "videoscale" not in rest
         return parse("videotestsrc is-live=true ! " + rest)
 
     monkeypatch.setattr(Gst, "parse_launch", synthetic)
     camera = GStreamerCamera(
-        "left_wrist_camera", 2, (48, 64), 30, source="v4l2", warmup_frames=1
+        "left_wrist_camera", 2, (48, 64), 30, source="v4l2", warmup_frames=1,
+        capture_shape=capture_shape,
     )
     try:
         camera._update_frame()
@@ -209,3 +215,36 @@ def test_camera_startup_without_publishers(client, action):
         assert not thread.is_alive()
     server._clean_up.assert_called_once()
     server._start_publishers.assert_not_called()
+
+
+@pytest.mark.parametrize("env, flag, head, wrist", [
+    (None, None, [720, 1280], [768, 960]),
+    ("low", None, [540, 960], [512, 640]),
+    ("low", "native", [1080, 1920], [1536, 1920]),
+    ("native", "balanced", [720, 1280], [768, 960]),
+])
+def test_camera_preset(client, monkeypatch, env, flag, head, wrist):
+    from unittest.mock import Mock
+
+    pytest.importorskip("aiortc")
+    from teleimager import image_server
+
+    monkeypatch.delenv("TS_CAMERA_PRESET", raising=False)
+    if env:
+        monkeypatch.setenv("TS_CAMERA_PRESET", env)
+    argv = ["camera", "--check", "--no-affinity"]
+    if flag:
+        argv.extend(["--preset", flag])
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(image_server.signal, "signal", Mock())
+    server = Mock()
+    monkeypatch.setattr(image_server, "ImageServer", server)
+    image_server.main()
+    server.return_value.start.assert_called_once_with(check_only=True)
+    config = server.call_args.args[0]
+    assert config["head_camera"]["image_shape"] == head
+    assert config["head_camera"]["capture_shape"] == [1080, 1920]
+    for side in ("left", "right"):
+        camera = config[side + "_wrist_camera"]
+        assert camera["image_shape"] == wrist
+        assert camera["capture_shape"] == [1536, 1920]

@@ -1144,7 +1144,7 @@ class UVCCamera(BaseCamera):
         logger.info(f"[UVCCamera] Released {self._cam_topic}")
 
 class GStreamerCamera(BaseCamera):
-    """Capture NVIDIA Argus camera frames using GStreamer appsink."""
+    """Capture Argus or V4L2 frames and scale to the published size before appsink."""
 
     def __init__(
             self, cam_topic, sensor_id, img_shape, fps,
@@ -1152,7 +1152,8 @@ class GStreamerCamera(BaseCamera):
             enable_webrtc=False, webrtc_port=66666,
             webrtc_codec=None,
             source="argus",
-            warmup_frames=0
+            warmup_frames=0,
+            capture_shape=None,
     ):
         super().__init__(
             cam_topic, img_shape, fps,
@@ -1173,24 +1174,30 @@ class GStreamerCamera(BaseCamera):
         Gst.init(None)
 
         height, width = map(int, img_shape)
+        capture_height, capture_width = map(int, capture_shape if capture_shape is not None else img_shape)
+        capture_caps = f"width={capture_width},height={capture_height},framerate={int(fps)}/1"
+        output_caps = f"width={width},height={height}"
 
         if source == "argus":
             pipeline_str = (
                 f"nvarguscamerasrc sensor-id={int(sensor_id)} ! "
                 f"video/x-raw(memory:NVMM),"
-                f"width={width},height={height},framerate={int(fps)}/1 ! "
+                f"{capture_caps} ! "
                 "nvvidconv ! "
-                "video/x-raw,format=RGBA ! "
+                f"video/x-raw,format=RGBA,{output_caps} ! "
                 "videoconvert ! "
                 "video/x-raw,format=BGR ! "
                 "appsink name=sink sync=false max-buffers=1 drop=true"
             )
 
         elif source == "v4l2":
+            scale = ""
+            if (height, width) != (capture_height, capture_width):
+                scale = f"videoscale ! video/x-raw,format=UYVY,{output_caps} ! "
             pipeline_str = (
                 f"v4l2src device=/dev/video{int(sensor_id)} ! "
                 f"video/x-raw,format=UYVY,"
-                f"width={width},height={height},framerate={int(fps)}/1 ! "
+                f"{capture_caps} ! {scale}"
                 "videoconvert ! "
                 "video/x-raw,format=BGR ! "
                 "appsink name=sink sync=false max-buffers=1 drop=true"
@@ -1472,6 +1479,7 @@ class ImageServer:
                         webrtc_codec=webrtc_codec,
                         source=cam_cfg.get("source", "argus"),
                         warmup_frames=cam_cfg.get("warmup_frames", 0),
+                        capture_shape=cam_cfg.get("capture_shape"),
                     )
 
                 elif cam_type == "opencv":
@@ -1763,6 +1771,21 @@ def run_isaacsim_server():
     server.start()
     return server
 
+CAMERA_PRESETS = {"native": "capture_shape", "balanced": "image_shape", "low": "low_shape"}
+
+
+def apply_camera_preset(config, preset):
+    """Resolve published dimensions before advertising the config to clients."""
+    key = CAMERA_PRESETS[preset]
+    for topic, camera in config.items():
+        if camera.get("type") != "gstreamer" or key == "image_shape":
+            continue
+        if key == "low_shape" and key not in camera:
+            raise ValueError(f"{topic} needs low_shape for the low preset")
+        camera.setdefault("capture_shape", camera["image_shape"])
+        camera["image_shape"] = camera[key]
+
+
 def main():
     logger.info(
         "\n====================== Image Server Startup Guide ======================\n"
@@ -1786,6 +1809,8 @@ def main():
 
     # command line args
     parser = argparse.ArgumentParser()
+    parser.add_argument("--preset", choices=CAMERA_PRESETS,
+                        help="Output resolution (defaults to TS_CAMERA_PRESET or balanced).")
     parser.add_argument('--check', action='store_true', help='Verify the first usable frame from each camera and exit.')
     parser.add_argument('--cf', action = 'store_true', help = 'Enable camera found mode, print all connected cameras info')
     parser.add_argument('--rs', action = 'store_true', help = 'Enable RealSense camera mode. Otherwise only find UVC/OpenCV cameras.')
@@ -1809,6 +1834,15 @@ def main():
     except Exception as e:
         logger.error(f"Failed to load configuration file at {CONFIG_PATH}: {e}")
         exit(1)
+
+    preset = args.preset or os.getenv("TS_CAMERA_PRESET", "balanced")
+    if preset not in CAMERA_PRESETS:
+        parser.error(f"Invalid TS_CAMERA_PRESET={preset!r}. Choose from {', '.join(CAMERA_PRESETS)}.")
+    try:
+        apply_camera_preset(cam_config, preset)
+    except ValueError as exc:
+        parser.error(str(exc))
+    logger.info("Camera output preset: %s", preset)
 
     # start image server
     server = ImageServer(cam_config, realsense_enable=args.rs, camera_finder_verbose=False)

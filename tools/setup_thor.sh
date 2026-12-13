@@ -81,6 +81,7 @@ if [[ ! -e "$site/thor.env" ]]; then
 # TS_THOR_IP=192.168.123.164
 # WAVE_XR_PYTHON=/path/to/xr/bin/python
 # TS_CAMERA_PYTHON=/path/to/camera/bin/python
+# TS_CAMERA_PRESET=balanced  # native, balanced or low
 # XR_TELEOP_CERT=/path/to/cert.pem
 # XR_TELEOP_KEY=/path/to/key.pem
 CONFIG

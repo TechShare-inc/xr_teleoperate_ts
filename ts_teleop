@@ -36,6 +36,7 @@ Usage: ./ts_teleop COMMAND
   relay                  On Thor, wait for a Host PC and configure routing. Use sudo.
   relay IP [--configure] Pin the host manually, optionally adding routing rules.
   camera [OPTIONS]       Start TeleImager on Thor. --check tests capture then exits.
+  camera --preset {native,balanced,low}  Select output resolution (default balanced).
   camera stop            Alias for doctor thor --stop camera.
   camera recover         Check for camera users, restart Argus and test capture.
   xr [--host IP] [--record] [XR OPTIONS]
@@ -68,7 +69,7 @@ case "${1:-}:${2:-}" in
         fi
         export XR_TELEOP_CERT XR_TELEOP_KEY TS_THOR_IP WAVE_H2_IP
         export PYTHONPATH="$repo_dir/teleop/teleimager/src${PYTHONPATH:+:$PYTHONPATH}"
-        export WAVE_XR_PYTHON TS_CAMERA_PYTHON
+        export WAVE_XR_PYTHON TS_CAMERA_PYTHON TS_CAMERA_PRESET
         if [[ -z "${WAVE_XR_PYTHON:-}" && -x "$site_dir/xr/bin/python" ]]; then
             export WAVE_XR_PYTHON="$site_dir/xr/bin/python"
         fi

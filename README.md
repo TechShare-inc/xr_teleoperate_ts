@@ -534,7 +534,17 @@ The doctor checks imports, the Unitree CRC library, NVIDIA plugins, certificates
 
 With camera services stopped, use `./ts_teleop camera --check` to verify capture without running the robot. If Argus is stuck, see [manual camera recovery](QUICKSTART.md#recover-a-stalled-head-camera). Only `./ts_teleop camera recover` requests a daemon restart.
 
-Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
+Check [cam_config_server.yaml](teleop/teleimager/cam_config_server.yaml) against the devices on Thor. The head uses Argus sensor 0 at 1920×1080. The wrists use UYVY on `/dev/video2` and `/dev/video3` at 1920×1536. All three run at 30 fps. GStreamer scales the head stream to 1280×720 and each wrist stream to 960×768 before encoding. In the YAML, `capture_shape` sets the device mode and `image_shape` sets the streamed and recorded resolution, both in `[height, width]` order. The `low_shape` field sets the low preset.
+
+| Output preset | Head | Each wrist |
+| --- | --- | --- |
+| `native` | 1920×1080 | 1920×1536 |
+| `balanced` (default) | 1280×720 | 960×768 |
+| `low` | 960×540 | 640×512 |
+
+For a foreground launch with cameras stopped, run `./ts_teleop camera --preset low`. Add `--check` to capture test frames and exit. The flag overrides `TS_CAMERA_PRESET` for that launch.
+
+For doctor-managed cameras, set `TS_CAMERA_PRESET=low` in `.local/teleop/thor.env`. Close XR, run `./ts_teleop doctor thor --restart camera`, then start XR again so it reads the new dimensions. The first 90 wrist frames are discarded during warmup. Head WebRTC uses the XR certificates in `~/.config/xr_teleoperate/` or `XR_TELEOP_CERT` and `XR_TELEOP_KEY`. Pass `--img-server-ip THOR_IP` to XR if the headset reaches Thor at an address other than `192.168.123.164`.
 
 #### H2 controller mode
 
