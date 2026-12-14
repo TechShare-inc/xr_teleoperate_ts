@@ -63,6 +63,27 @@ Run these commands as your usual user. Skip the first two steps while those serv
 
 Open the Thor XR page on the headset and confirm live video and controller tracking. Use the [headset setup](README.md#thor-camera-setup) if the camera address differs.
 
+### Experimental H2 walking
+
+**Hardware validation is pending.** Use an approved supervised test area, fall protection and a separate operator with the robot stop control. Begin stationary. Confirm the H2-Plus firmware supports simultaneous walking and arm SDK control in the selected regular gait. Running is unsupported. Neither an active WBC nor FSM 4 or 703 proves gait compatibility. XR checks the initial FSM repeatedly and ends the session if it changes or cannot be read. Select the intended mode before launch. Both walking options command only the 14 arm joints through the arm SDK and leave the legs, waist and head to the WBC.
+
+Use the usual Thor doctor and Host PC Wave steps above. Choose one Thor XR command. Omit `--record --task-name walk` for tracking alone.
+
+```bash
+./ts_teleop xr --r3
+./ts_teleop xr --locomotion --walk-speed 0.10 --turn-speed 0.15 --record --task-name walk
+```
+
+- **R3 first.** A second operator controls walking. XR only monitors the H2 mode and controls the upper body. **XR pause, exit and tracking loss cannot stop R3 motion.** The R3 operator must bring the robot to rest before starting XR, pausing, homing or exiting.
+- **XR joysticks.** Wait for tracking, center both sticks and release right B. Hold right B and use the left stick for forward, backward and sideways motion and the right stick for turning. Release B to request zero velocity. Use one driving source at a time. Press **?** in the Wave terminal to see the FSM, readiness and last requested velocity.
+- **Stopping.** Space pauses, H returns to standby, and Q or right A exits. XR requests zero velocity before handling those transitions. Confirm the robot has stopped before homing or exiting. Pressing both sticks while tracking requests damping and ends the session. Damping can cause a fall. Keep the independent robot stop available.
+- **Signal loss.** Velocity requests expire after 150 ms on firmware honoring the SDK duration. A gap of 150 ms requires centered sticks and B released again. This monitors controller events only. Video loss or a headset sending repeated stale values may go undetected.
+- **Limits.** Defaults are 0.10 m/s planar and 0.15 rad/s yaw, each configurable up to 0.30. Walking requires physical H2 motion control and excludes tabletop. XR steering requires controller input.
+
+**Validation sequence.** Verify stationary arm and finger tracking first. With supervision, check R3 walking and stopping before trying XR walking. Check B release, pause, resume with B held, controller loss, recording, and exit at low speed. Stop testing on unexpected movement, loss of balance, or RPC errors. Verify the firmware honors short command durations independently before relying on them.
+
+**Recording.** Frames include H2 motor positions in H2 joint index order and FSM in `states.body`. XR steering adds the requested forward, lateral and yaw velocity and Unix command time in `actions.body`. The timestamp is null before the first request. R3 commands are external and leave this object empty. Optionally append `--odom-topic rt/YOUR_TOPIC` with a verified Unitree Go `SportModeState_` source. Position, velocity, roll/pitch/yaw and receipt time appear under `states.body.odometry`, with null for missing or stale samples. Replay continues to drive only the arms and selected hands. It never reproduces the walking path.
+
 ### Tabletop demonstrations with MANUS and Wave
 
 Prepare the H2-Plus in its normal standing mode with WBC active. Clear the arms and head before launch. On Thor run

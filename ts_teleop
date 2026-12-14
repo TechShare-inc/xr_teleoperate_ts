@@ -17,6 +17,9 @@ Usage: ./ts_teleop COMMAND
   doctor thor --stop [camera|relay|all]
   doctor thor --restart [camera|relay|all]
                          Manage background services after exiting XR.
+  xr --r3                Monitor H2 while a second operator walks with R3.
+  xr --locomotion [--walk-speed 0.10] [--turn-speed 0.15]
+                         Experimental H2 walking. Center sticks, release then hold right B.
   xr --tabletop [--head-pitch-deg 15]
                          Keep WBC active and look down at the table (0 to 45 degrees).
   setup [--assets DIR] [--legacy-manus]

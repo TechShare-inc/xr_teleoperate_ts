@@ -1416,7 +1416,10 @@ class H1_JointIndex(IntEnum):
     kLeftElbow = 19
 
 class H2_ArmController:
-    def __init__(self, motion_mode=False, simulation_mode=False, *, start_at_home=False, tabletop=False):
+    def __init__(self, motion_mode=False, simulation_mode=False, *, start_at_home=False,
+                 tabletop=False, walking=False):
+        if walking and (not motion_mode or simulation_mode or tabletop):
+            raise ValueError("Walking requires physical H2 motion control without tabletop")
         if tabletop and (not motion_mode or simulation_mode):
             raise ValueError("Tabletop requires the physical H2 motion controller")
         self.tabletop = tabletop
@@ -1470,13 +1473,15 @@ class H2_ArmController:
                                  self.all_motor_q[H2_JointIndex.kHeadYaw])
             self.head_target = self.head_initial
             logger_mp.info("Tabletop: commanding arms and head only. WBC controls stance.")
+        elif walking:
+            logger_mp.info("Walking: commanding only H2 arms. WBC controls legs, waist and head.")
         else:
             logger_mp.info("Lock all joints except two arms...")
 
         arm_indices = set(member.value for member in H2_JointArmIndex)
         for id in H2_JointIndex:
             head = id in (H2_JointIndex.kHeadPitch, H2_JointIndex.kHeadYaw)
-            if tabletop and not head and id.value not in arm_indices:
+            if (walking or (tabletop and not head)) and id.value not in arm_indices:
                 continue
             self.msg.motor_cmd[id].mode = 1
             if tabletop and head:
@@ -1633,10 +1638,13 @@ class H2_ArmController:
             time.sleep(0.02)
 
     def check_replay(self):
+        self.check_dds()
+
+    def check_dds(self):
         if self._write_failed or not self.publish_thread.is_alive():
-            raise RuntimeError("H2 DDS command publisher failed during replay")
+            raise RuntimeError("H2 DDS command publisher failed")
         if not self.subscribe_thread.is_alive() or time.monotonic() - self._last_feedback > 0.5:
-            raise RuntimeError("H2 DDS feedback stopped during replay")
+            raise RuntimeError("H2 DDS feedback stopped")
 
     def close(self):
         """Finish publishing before closing the underlying DDS endpoints."""

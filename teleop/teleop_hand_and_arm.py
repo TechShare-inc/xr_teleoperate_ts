@@ -53,6 +53,8 @@ def prepare_blend():
 
 
 def show_controls():
+    if walking is not None:
+        logger_mp.info(walking.status())
     if wave_keyboard:
         logger_mp.info("[Space] start / pause / resume   [H] standby   [Q] exit   [?] status")
         if args.record:
@@ -175,8 +177,14 @@ if __name__ == '__main__':
                         help="Stationary H2 arm and hand teleoperation with a fixed downward head pose")
     parser.add_argument("--head-pitch-deg", type=float,
                         help="Tabletop pitch in degrees down from neutral (0 to 45, default 15)")
-    parser.add_argument("--locomotion", action="store_true",
-                        help="Enable H2 joystick locomotion with controller input and --motion")
+    walking_source = parser.add_mutually_exclusive_group()
+    walking_source.add_argument("--locomotion", action="store_true",
+                                help="Experimental H2 walking with XR sticks while holding right B")
+    walking_source.add_argument("--r3", action="store_true",
+                                help="Monitor H2 while a second operator controls walking via R3")
+    parser.add_argument("--walk-speed", type=float, help="Maximum planar speed in m/s (default 0.10, max 0.30)")
+    parser.add_argument("--turn-speed", type=float, help="Maximum yaw rate in rad/s (default 0.15, max 0.30)")
+    parser.add_argument("--odom-topic", help="Optional SportModeState DDS topic for walking recordings")
     parser.add_argument('--headless', action='store_true', help='Enable headless mode (no display)')
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
@@ -203,8 +211,20 @@ if __name__ == '__main__':
             parser.error("--head-pitch-deg must be between 0 and 45 degrees down.")
     elif args.head_pitch_deg is not None:
         parser.error("--head-pitch-deg requires --tabletop.")
-    if args.locomotion and not (args.arm == "H2" and args.motion and args.input_mode == "controller"):
-        parser.error("--locomotion requires H2 controller input in motion mode.")
+    if args.locomotion or args.r3:
+        if not live_h2 or not args.motion or args.tabletop:
+            parser.error("Walking requires physical H2 --motion without --tabletop.")
+        if args.locomotion and args.input_mode != "controller":
+            parser.error("--locomotion requires controller input.")
+    if args.odom_topic is not None and not (args.record and (args.locomotion or args.r3)
+                                             and args.odom_topic.startswith("rt/")):
+        parser.error("--odom-topic requires a recorded walking session and an rt/ DDS topic.")
+    if not args.locomotion and (args.walk_speed is not None or args.turn_speed is not None):
+        parser.error("--walk-speed and --turn-speed require --locomotion.")
+    args.walk_speed = 0.10 if args.walk_speed is None else args.walk_speed
+    args.turn_speed = 0.15 if args.turn_speed is None else args.turn_speed
+    if not (0 < args.walk_speed <= 0.30 and 0 < args.turn_speed <= 0.30):
+        parser.error("Walking speed and yaw limits must be positive and at most 0.30.")
     logger_mp.debug(f"args: {args}")
 
     if args.ee == "dex1_internal" and args.motion:
@@ -267,6 +287,7 @@ if __name__ == '__main__':
     wave_telemetry = {}
     exit_status = 0
     arm_ctrl = img_client = tv_wrapper = None
+    walking = odometry = last_poll = None
     loco_wrapper = None
     try:
         # setup dds communication domains id
@@ -382,7 +403,12 @@ if __name__ == '__main__':
                     if missing := img_client.missing_streams():
                         raise RuntimeError(f"No live camera frames from {', '.join(missing)}.")
             logger_mp.info(f"Unitree mode: {active_mode}. No controller switch requested.")
-        if args.motion and args.input_mode == "controller" and (not live_h2 or args.locomotion):
+        if args.locomotion or args.r3:
+            from teleop.utils.h2_walking import Walking, Odometry, take_event
+            walking = Walking.connect(args)
+            if args.odom_topic:
+                odometry = Odometry(args.odom_topic)
+        elif args.motion and args.input_mode == "controller" and not live_h2:
             loco_wrapper = LocoClientWrapper()
 
         if STOP:
@@ -418,7 +444,8 @@ if __name__ == '__main__':
         elif args.arm == "H2":
             logger_mp.info("H2 arms moving to standby before XR tracking starts.")
             arm_ctrl = H2_ArmController(
-                motion_mode=args.motion, simulation_mode=args.sim, start_at_home=True, tabletop=args.tabletop
+                motion_mode=args.motion, simulation_mode=args.sim, start_at_home=True,
+                tabletop=args.tabletop, walking=walking is not None,
             )
             if args.tabletop:
                 logger_mp.info(f"Tabletop: moving head to {args.head_pitch_deg:g} degrees down, yaw centered.")
@@ -515,6 +542,14 @@ if __name__ == '__main__':
                 if metadata is None:
                     metadata = {}
                 metadata["camera_channels"] = STEREO_CHANNELS
+            if walking is not None:
+                metadata = metadata or {}
+                metadata["walking"] = {
+                    "source": "R3" if args.r3 else "XR",
+                    "velocity": ["forward_m_s", "left_m_s", "yaw_rad_s"],
+                    "timestamp_unit": "unix_seconds", "odometry_topic": args.odom_topic,
+                    "limits": None if args.r3 else [args.walk_speed, args.turn_speed],
+                }
             recorder = EpisodeWriter(task_dir = os.path.join(args.task_dir, args.task_name),
                                      task_goal = args.task_goal,
                                      task_desc = args.task_desc,
@@ -532,6 +567,9 @@ if __name__ == '__main__':
         READY = wave is None or wave.side is not None
         head_img = left_wrist_img = right_wrist_img = None
         while not STOP:
+            if walking is not None:
+                walking.check_mode()
+                arm_ctrl.check_dds()
             if wave is not None:
                 wave.check()
                 if phase == "standby":
@@ -539,6 +577,9 @@ if __name__ == '__main__':
                         READY = True
                         logger_mp.info("Local Wave service ready.")
             if transition:
+                if walking is not None:
+                    walking.stop()
+                    last_poll = None
                 action = transition
                 phase = "returning home" if action == "home" else "transition"
                 blend = None
@@ -557,7 +598,11 @@ if __name__ == '__main__':
                     elif not remote_wave.standby(neutral=args.wave_neutral):
                         raise RuntimeError("Wave standby unconfirmed")
                     logger_mp.info("Wave disabled. Returning arms home.")
-                    if not arm_ctrl.ctrl_dual_arm_go_home(release=False):
+                    if walking is not None:
+                        walking.check_mode()
+                        arm_ctrl.check_dds()
+                    home_options = {"check": walking.check_mode} if walking is not None else {}
+                    if not arm_ctrl.ctrl_dual_arm_go_home(release=False, **home_options):
                         raise RuntimeError("H2 home position was not confirmed")
                     returned_home = True
                     START = False
@@ -706,6 +751,8 @@ if __name__ == '__main__':
             # get xr's tele data
             if args.ee == "sharpa":
                 xr_stamp = wave.take_xr_event(tv_wrapper.tvuer.motion_data_ready_shared)
+            if args.locomotion and phase == "tracking" and not direct_xr:
+                last_poll, xr_stamp = take_event(tv_wrapper.tvuer.motion_data_ready_shared, last_poll)
             tele_data = tv_wrapper.get_tele_data()
             if args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
                 with left_hand_pos_array.get_lock():
@@ -740,6 +787,19 @@ if __name__ == '__main__':
             
             if wave_keyboard and (STOP or transition):
                 continue
+            if args.locomotion and phase == "tracking" and not STOP:
+                if tele_data.right_ctrl_aButton:
+                    STOP = True
+                    break
+                walking.check_mode()
+                arm_ctrl.check_dds()
+                if STOP or transition:
+                    walking.stop()
+                    continue
+                was_moving = walking.pending
+                walking.update(tele_data, xr_stamp)
+                if walking.pending != was_moving:
+                    logger_mp.info(walking.status())
             # high level control
             if args.input_mode == "controller" and args.motion:
                 # quit teleoperate
@@ -915,6 +975,8 @@ if __name__ == '__main__':
                             "qpos": current_body_action,
                         }, 
                     }
+                    if walking is not None:
+                        walking.record(states, actions, arm_ctrl, odometry)
                     if args.tabletop:
                         measured, commanded = arm_ctrl.head_positions()
                         states["head"] = {"qpos": measured}
@@ -954,6 +1016,20 @@ if __name__ == '__main__':
         if live_h2 or args.ee in ("sharpa_wave", "sharpa"):
             exit_status = 1
     finally:
+        if walking is not None:
+            try:
+                walking.stop()
+                walking.check_mode()
+            except Exception as exc:
+                session_failure = f"H2 walking shutdown failed: {exc}"
+                logger_mp.error(session_failure)
+                exit_status = 1
+        if odometry is not None:
+            try:
+                odometry.reader.Close()
+            except Exception as exc:
+                logger_mp.error(f"Odometry shutdown failed: {exc}")
+                exit_status = 1
         wave_stopped = False
         remote_active = remote_wave is not None and remote_wave.started
         phase = "closing"
@@ -986,10 +1062,16 @@ if __name__ == '__main__':
         should_home = args.ee not in ("sharpa_wave", "sharpa") or (
             args.arm == "H2" and STOP and session_failure is None and wave_stopped and not returned_home
         )
+        if walking is not None and session_failure:
+            should_home = False
         homed = False
         if arm_ctrl is not None and should_home:
             try:
-                if args.tabletop:
+                if walking is not None:
+                    walking.check_mode()
+                    arm_ctrl.check_dds()
+                    homed = arm_ctrl.ctrl_dual_arm_go_home(check=walking.check_mode) is not False
+                elif args.tabletop:
                     homed = arm_ctrl.ctrl_dual_arm_go_home(release=False) is not False
                 else:
                     homed = arm_ctrl.ctrl_dual_arm_go_home() is not False

@@ -122,3 +122,24 @@ def test_tabletop_commands_and_restores_only_upper_body(h2, monkeypatch):
     clock.monotonic.return_value = 1
     with pytest.raises(RuntimeError, match="feedback lost"):
         arm.move_tabletop_head(15)
+
+
+def test_walking_publishes_only_arm_targets(h2, monkeypatch):
+    from types import SimpleNamespace
+
+    scope = h2.__init__.__globals__
+    monkeypatch.setitem(scope, "threading", MagicMock())
+    monkeypatch.setitem(scope, "wait_for_dds", MagicMock())
+    monkeypatch.setattr(h2, "get_mode_machine", lambda self: 1)
+    monkeypatch.setattr(h2, "get_current_motor_q", lambda self: np.ones(35))
+    monkeypatch.setattr(h2, "get_current_dual_arm_q", lambda self: np.ones(14))
+    motors = [SimpleNamespace(mode=0, q=0, kp=0, kd=0) for _ in range(35)]
+    scope["unitree_hg_msg_dds__LowCmd_"].return_value.motor_cmd = motors
+    with pytest.raises(ValueError):
+        h2(walking=True)
+    arm = h2(motion_mode=True, walking=True)
+    arm._stop.is_set.side_effect = [False, True]
+    arm._ctrl_motor_state()
+    assert all(m.mode == m.kp == m.kd == m.q == 0 for m in motors[:15] + motors[29:31] + motors[32:])
+    assert all(m.mode == 1 and m.kp > 0 and m.q == 1 for m in motors[15:29])
+    assert motors[31].q == 1  # arm SDK weight

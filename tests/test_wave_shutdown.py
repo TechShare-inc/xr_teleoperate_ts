@@ -471,3 +471,90 @@ def test_tabletop_start_and_shutdown(xr, failed):
     xr.arm.close.side_effect = lambda: events.append("closed")
     xr.run(False, remote=True, extra=["--tabletop"])
     assert events == [15, "standby"] + ([] if failed else [("home", False), None]) + ["release", "closed"]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--locomotion", "--r3"], ["--r3", "--tabletop"], ["--locomotion", "--debug"],
+    ["--locomotion", "--sim"], ["--walk-speed", "0.2"], ["--odom-topic", "rt/odom"],
+    ["--locomotion", "--turn-speed", "nan"], ["--locomotion", "--walk-speed", ".31"],
+])
+def test_invalid_walking_options(xr, extra):
+    assert xr.run(False, expect_arm=False, extra=extra) == 2
+
+
+@pytest.mark.parametrize("source", ["--locomotion", "--r3"])
+def test_walking_record_and_shutdown(xr, monkeypatch, source):
+    sdk = MagicMock()
+    monkeypatch.setitem(sys.modules, "unitree_sdk2py.h2.loco.h2_loco_client", sdk)
+    client = sdk.LocoClient.return_value
+    client.GetFsmId.return_value = (0, 4)
+    client.SetVelocity.return_value = 0
+    xr.telemetry.return_value.recording_positions.return_value = ([0.1]*22, [0.2]*22)
+    xr.arm.get_current_motor_q.return_value = np.zeros(29)
+    xr.data.right_ctrl_aButton = False
+    xr.data.left_ctrl_thumbstick = xr.data.right_ctrl_thumbstick = False
+    xr.data.left_ctrl_thumbstickValue = [0, 0]
+    xr.data.right_ctrl_thumbstickValue = [0, 0]
+    xr.data.right_ctrl_bButton = False
+    def drive(*_):
+        signal = sys.modules["televuer"].TeleVuerWrapper.return_value.tvuer.motion_data_ready_shared
+        signal.value = True
+        if xr.arm.ctrl_dual_arm.call_count == 2:
+            xr.data.right_ctrl_bButton = True
+            xr.data.left_ctrl_thumbstickValue = [0, -1]
+        if xr.arm.ctrl_dual_arm.call_count >= 3:
+            xr.ipc.call_args.kwargs["on_press"]("q")
+    xr.arm.ctrl_dual_arm.side_effect = drive
+    assert xr.run(True, remote=True, extra=[source]) == 0
+    item = xr.writer.return_value.add_item.call_args.kwargs
+    assert item["states"]["body"]["fsm"] == 4
+    body = item["actions"]["body"]
+    if source == "--locomotion":
+        assert body["velocity"][0] > 0 and body["timestamp"] > 0
+        assert client.SetVelocity.call_args.args[:3] == (0, 0, 0)
+    else:
+        assert body == {}
+        client.SetVelocity.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["space", "h", "q"])
+def test_walk_stops_before_wave_transition(xr, monkeypatch, key):
+    from threading import Event
+
+    sdk = MagicMock()
+    monkeypatch.setitem(sys.modules, "unitree_sdk2py.h2.loco.h2_loco_client", sdk)
+    client = sdk.LocoClient.return_value
+    client.GetFsmId.return_value = (0, 4)
+    events = []
+    client.SetVelocity.side_effect = lambda vx, *_: events.append("move" if vx else "stop") or 0
+    xr.data.right_ctrl_aButton = xr.data.right_ctrl_bButton = False
+    xr.data.left_ctrl_thumbstick = xr.data.right_ctrl_thumbstick = False
+    xr.data.left_ctrl_thumbstickValue = xr.data.right_ctrl_thumbstickValue = [0, 0]
+    xr.arm.tauff_target = np.zeros(14)
+    xr.arm.arm_velocity_limit = 30.0
+    ready = Event()
+    listener = sys.modules["sshkeyboard"].listen_keyboard
+    listener.side_effect = lambda **kwargs: ready.set()
+    remote = xr.controller.return_value
+    remote.mode = "tracking"
+    remote.set_paused.side_effect = lambda *a, **kw: events.append("pause")
+    remote.standby.side_effect = lambda **kw: events.append("home") or True
+    remote.close.side_effect = lambda **kw: events.append("exit") or True
+
+    def tick():
+        assert ready.wait(1)
+        press = listener.call_args.kwargs["on_press"]
+        assert remote.tick.call_count < 40
+        sys.modules["televuer"].TeleVuerWrapper.return_value.tvuer.motion_data_ready_shared.value = True
+        if events:
+            press("q" if len(events) > 1 else key)
+        elif press.__globals__["phase"] == "standby":
+            press("space")
+            listener.call_args.kwargs["on_release"]("space")
+        elif press.__globals__["walking"].ready:
+            xr.data.right_ctrl_bButton = True
+            xr.data.left_ctrl_thumbstickValue = [0, -1]
+
+    remote.tick.side_effect = tick
+    assert xr.run(False, remote=True, keyboard=True, extra=["--locomotion"]) == 0
+    assert events[:3] == ["move", "stop", {"space": "pause", "h": "home", "q": "exit"}[key]]

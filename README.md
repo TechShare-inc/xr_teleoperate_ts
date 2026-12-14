@@ -552,7 +552,7 @@ For live stereoscopic video, follow [H2-Plus stereo VR](QUICKSTART.md#h2-plus-st
 
 Leave the whole-body controller active for physical H2 XR and replay. Both default to `--motion` and use `rt/arm_sdk`. Before arm control they check the active controller and wait for H2 FSM 4 or 703. They never switch modes automatically. See the [operator procedure](QUICKSTART.md#what-happens-before-standby). Only use `--debug` with a robot already prepared for low-level control. Other physical low-level XR paths also require the operator to prepare the mode.
 
-H2 joystick locomotion and the two-stick damping shortcut require `--locomotion` with controller input. The default demo sends no joystick locomotion commands.
+See [experimental H2 walking](QUICKSTART.md#experimental-h2-walking) for the separate R3 operator (`--r3`) and XR joystick (`--locomotion`) workflows. The default demo sends no joystick locomotion commands. Running is unsupported.
 
 #### Direct XR control of Sharpa on H2
 
@@ -656,7 +656,8 @@ Recording needs fresh measurements and targets for both configured hands. The de
 >  5. In motion mode:
 >    - Right controller **A** = Exit teleop
 >    - The following joystick actions require `--locomotion` on physical H2.
->    - Both joysticks pressed = soft emergency stop (switch to damping mode)
+>    - On H2, center both sticks with right B released, then hold B while steering. Release B to stop.
+>    - Pressing both sticks requests damping. On H2 this ends tracking and can cause a fall.
 >    - Left joystick = drive directions; 
 >    - right joystick = turning; 
 >    - max speed is limited in the code.
