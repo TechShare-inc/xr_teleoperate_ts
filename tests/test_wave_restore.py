@@ -2,11 +2,9 @@
 
 import hashlib
 import json
-import sys
 import threading
 import time
 from queue import Queue
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -18,9 +16,6 @@ from dexim.sharpa.teleop import manus_sdk32, source
 
 @pytest.fixture
 def sdk(monkeypatch):
-    monkeypatch.setitem(
-        sys.modules, "manus_sdk", SimpleNamespace(ManusSDK=True, ffi=True, lib=True)
-    )
     monkeypatch.delenv("SHARPA_MANUS_CORE_IP", raising=False)
     monkeypatch.setattr(source.signal, "signal", Mock())
     monkeypatch.setattr(source.resource, "setrlimit", Mock())
@@ -46,6 +41,7 @@ def test_restore_before_verification_and_drop_old_frames(
             path = tmp_path / "temporary" / f"{side}.json"
             path.parent.mkdir(exist_ok=True)
         else:
+            baseline["manus_sdk"] = "3.2"
             baseline["manus_calibration_sha256"] = hashlib.sha256(
                 raw[glove]
             ).hexdigest()
@@ -89,7 +85,7 @@ def test_no_restore_for_remote_or_absent_file(tmp_path, sdk, monkeypatch, remote
         monkeypatch.setenv("SHARPA_MANUS_CORE_IP", "192.168.1.1")
         (tmp_path / "left-manus.cal").write_bytes(b"unused")
     baseline = tmp_path / "neutral.json"
-    baseline.write_text(json.dumps({"glove_id": 11, "joint_ids": list(range(25))}))
+    baseline.write_text(json.dumps({"glove_id": 11, "joint_ids": list(range(25)), "manus_sdk": "3.2"}))
     stop = threading.Event()
     stop.set()
     sdk.calibration.return_value = b"active"
@@ -108,7 +104,7 @@ def test_no_restore_for_remote_or_absent_file(tmp_path, sdk, monkeypatch, remote
 
 def test_wait_for_glove_before_restore(tmp_path, sdk):
     baseline = tmp_path / "neutral.json"
-    baseline.write_text(json.dumps({"glove_id": 11, "joint_ids": list(range(25))}))
+    baseline.write_text(json.dumps({"glove_id": 11, "joint_ids": list(range(25)), "manus_sdk": "3.2"}))
     (tmp_path / "left-manus.cal").write_bytes(b"cal")
     stop = Mock()
     stop.wait.return_value = True
@@ -120,3 +116,21 @@ def test_wait_for_glove_before_restore(tmp_path, sdk):
     sdk.restore_calibration.assert_not_called()
     sdk.calibration.assert_not_called()
     assert not ready.is_set()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("version", [None, "3.1.1.post2"])
+def test_incompatible_alignment_rejected_before_connect(tmp_path, sdk, monkeypatch, remote, version):
+    if remote:
+        monkeypatch.setenv("SHARPA_MANUS_CORE_IP", "192.168.1.1")
+    path = tmp_path / "neutral.json"
+    data = {"glove_id": 11, "joint_ids": list(range(25))}
+    if version:
+        data["manus_sdk"] = version
+    path.write_text(json.dumps(data))
+    report = tmp_path / "report.json"
+    stop = threading.Event()
+    stop.set()
+    source.publish_live_manus(Queue(), threading.Event(), stop, threading.Event(), path, report, "left")
+    sdk.start_streams.assert_not_called()
+    assert "MANUS 3.2 neutral alignment required" in json.loads(report.read_text())["error"]

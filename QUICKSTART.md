@@ -41,6 +41,8 @@ If you have a [source checkout](README.md#h2-plus-dual-hand-quick-start), start 
 ./ts_teleop check
 ```
 
+Both integrated and remote glove input require MANUS 3.2. When upgrading, remove any old `WAVE_CLI` override in `.local/teleop/host.env` and recapture both neutral files. For [remote MANUS Core](integrations/sharpa/README.md#wireless-glove-through-manus-core-on-windows), calibrate in Core and replace the calibration command above with `./ts_teleop calibrate-neutral`.
+
 Expect both hands to report valid. Keep the directory in place. Recalibrate when the operator or gloves change.
 
 ## Start the demo

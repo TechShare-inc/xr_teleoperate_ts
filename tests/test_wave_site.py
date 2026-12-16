@@ -105,7 +105,7 @@ def test_setup_and_check_in_fresh_checkout(tmp_path, monkeypatch, automatic):
     result = subprocess.run(check, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode and "neutral_alignment" in result.stderr
     for side in ("left", "right"):
-        (assets / f"{side}-neutral.json").touch()
+        (assets / f"{side}-neutral.json").write_text('{"manus_sdk":"3.2"}')
     subprocess.run(setup, cwd=tmp_path, check=True)
     subprocess.run(check, cwd=tmp_path, check=True)
 
@@ -156,3 +156,13 @@ def test_bad_download_leaves_no_cached_sdk(tmp_path, monkeypatch):
     assert result.returncode != 0
     assert "wave.deb: FAILED" in result.stdout
     assert not list(assets.iterdir())
+
+
+def test_old_setup_flag_rejected_before_install():
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[1]
+    result = subprocess.run([repo / "ts_teleop", "setup", "--legacy-manus"],
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "Usage:" in result.stderr

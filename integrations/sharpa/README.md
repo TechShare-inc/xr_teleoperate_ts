@@ -30,7 +30,7 @@ Each completed glove saves its SDK calibration as `left-manus.cal` or `right-man
 
 Integrated 3.2 restores these files during neutral capture and host startup. To reuse them on a fresh PC with the same operator, gloves and SDK, put each matching `.cal` and neutral JSON pair in the assets directory before setup. Setup preserves existing files. For another operator, repeat the full procedure.
 
-For legacy 3.1.1 or remote MANUS Core, calibrate in MANUS Core and run `./ts_teleop calibrate-neutral`. Those modes ignore local `.cal` files.
+For remote MANUS Core, calibrate in MANUS Core and run `./ts_teleop calibrate-neutral`. Remote mode ignores local `.cal` files.
 
 ### Wave network setup
 
@@ -39,8 +39,6 @@ For Wave hands on separate subnets behind an H2-Plus, see the [H2-Plus routing a
 Pass `--config` twice to control one left and one right Wave from the same Host PC. The runtime shares a single MANUS connection and Wave SDK manager. Each hand keeps its own hardware profile, neutral capture, and telemetry endpoint. [Two-hand launch and Thor recording](../../README.md#two-wave-hands-on-the-host-pc)
 
 For live use, copy `examples/live-left.yaml` to your site directory and fill in your qualified left-hand pairing. The reference pairing used Wave SDK 5.1.0 and Manus V4 retargeting assets. Supply the native assets, a matching qualified hardware profile, and the saved neutral alignment. Relative paths in the YAML resolve from the file's directory. Replace the example joint IDs with those from the qualified Manus skeleton in their canonical order.
-
-For an existing Linux x86-64 deployment using the pinned MANUS 3.1.1 binding, run `python integrations/sharpa/tools/setup_wave.py` with Git LFS, a C++17 compiler, and access to the private TechShare Manus SDK repositories.
 
 ### Sharpa V4 retargeting
 

@@ -22,11 +22,11 @@ Usage: ./ts_teleop COMMAND
                          Experimental H2 walking. Center sticks, release then hold right B.
   xr --tabletop [--head-pitch-deg 15]
                          Keep WBC active and look down at the table (0 to 45 degrees).
-  setup [--assets DIR] [--legacy-manus]
+  setup [--assets DIR]
                          Download SDKs or use DIR and prepare the H2-Plus host.
   calibrate [left|right] Guide MANUS 3.2 glove calibration, then capture neutral.
   calibrate-neutral [left|right]
-                         Capture only neutral alignment (also for legacy or remote).
+                         Capture only neutral alignment (including remote MANUS Core).
   wave-status            Read Wave joint limits and faults with Wave stopped.
   wave                   Register with Thor and wait for XR.
   wave --manual-network  Skip registration on a manually routed network.
@@ -117,19 +117,15 @@ case "${1:-help}" in
             assets="$(realpath -- "$2")"
             shift 2
         fi
-        (( $# == 0 )) || [[ $# == 1 && "$1" == --legacy-manus ]] ||
-            fail "Usage: ./ts_teleop setup [--assets DIR] [--legacy-manus]"
+        (( $# == 0 )) ||
+            fail "Usage: ./ts_teleop setup [--assets DIR]"
         if [[ -z "$assets" ]]; then
             [[ "$(uname -sm)" == "Linux x86_64" ]] ||
                 fail "Automatic Wave downloads require an x86-64 Linux host."
             assets="$site_dir/wave-assets"
-            bash "$tools_dir/fetch_wave_assets.sh" "$assets" "$@"
+            bash "$tools_dir/fetch_wave_assets.sh" "$assets"
         fi
-        sdk_args=()
-        if (( $# == 0 )); then
-            [[ -f "$assets/manus-sdk/Python/setup.py" ]] || fail "Missing $assets/manus-sdk/Python/setup.py"
-            sdk_args=(--manus-sdk "$assets/manus-sdk/Python")
-        fi
+        [[ -f "$assets/manus-sdk/Python/setup.py" ]] || fail "Missing $assets/manus-sdk/Python/setup.py"
         for path in sharpa-wave-sdk/VERSION \
                     sharpa-wave-sdk/lib sharpa-manus-sdk/retargeting_alg_release_V4.0; do
             [[ -e "$assets/$path" ]] || fail "Missing $assets/$path"
@@ -144,7 +140,7 @@ case "${1:-help}" in
                 fail "Install uv or Python 3.10 with venv support, then retry setup."
             fi
         fi
-        "$venv/bin/python" "$tools_dir/setup_wave.py" "${sdk_args[@]}"
+        "$venv/bin/python" "$tools_dir/setup_wave.py" --manus-sdk "$assets/manus-sdk/Python"
         "$venv/bin/python" "$tools_dir/wave_site.py" "$site_dir" "$assets"
         echo "Existing site files and host.env overrides are preserved. For first use run ./ts_teleop calibrate, then ./ts_teleop check."
         ;;

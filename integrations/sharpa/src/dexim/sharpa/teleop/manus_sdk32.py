@@ -6,10 +6,27 @@ import time
 from ipaddress import IPv4Address
 
 
+SDK_FAMILY = "3.2"
+
+
+def require_alignment_sdk(record):
+    if not isinstance(record, dict) or record.get("manus_sdk") != SDK_FAMILY:
+        raise ValueError(
+            "MANUS 3.2 neutral alignment required. Run ./ts_teleop calibrate "
+            "locally or calibrate in remote Core and run ./ts_teleop calibrate-neutral."
+        )
+
+
 class ManusSdk32:
     def __init__(self):
-        from manus_sdk import ManusSDK, ffi, lib
-        from manus_sdk.generated import _enums
+        try:
+            from manus_sdk import ManusSDK, ffi, lib
+            from manus_sdk.generated import _enums
+        except ImportError as exc:
+            raise RuntimeError(
+                "MANUS 3.2 Linux SDK required. Run ./ts_teleop setup and check "
+                f"WAVE_CLI in .local/teleop/host.env. Import failed: {exc}"
+            ) from exc
 
         self.sdk = ManusSDK()
         self.ffi = ffi

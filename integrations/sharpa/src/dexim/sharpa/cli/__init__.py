@@ -69,6 +69,17 @@ def validate_config(path: str, peer: str | None) -> None:
                 "Missing Wave resources:\n" + "\n".join(missing)
             )
 
+        from dexim.sharpa.teleop.manus_sdk32 import require_alignment_sdk
+
+        for config in configs:
+            neutral = Path(config.sharpa.retargeting.neutral_alignment)
+            try:
+                require_alignment_sdk(json.loads(neutral.read_text()))
+            except (OSError, ValueError) as exc:
+                raise click.ClickException(
+                    f"{config.sharpa.side} neutral_alignment ({neutral.name}): {exc}"
+                ) from exc
+
     for config in configs:
         click.echo(
             f"Valid: {config.sharpa.side}, glove={config.sharpa.glove_id}, "

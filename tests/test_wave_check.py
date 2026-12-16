@@ -22,7 +22,7 @@ def pair(tmp_path):
         profile = f"{side}-profile.yaml"
         neutral = f"{side}-neutral.json"
         (tmp_path / profile).touch()
-        (tmp_path / neutral).touch()
+        (tmp_path / neutral).write_text('{"manus_sdk":"3.2"}')
         config = {
             "sharpa": {
                 "side": side,
@@ -131,3 +131,12 @@ def test_guided_calibration_checks_both_sides_before_first_pose(
         assert sdk.finish_calibration.call_args_list == [call(1), call(2)]
         for side in ("left", "right"):
             assert (tmp_path / f"{side}-manus.cal").read_bytes() == side.encode()
+
+
+@pytest.mark.parametrize("record", ['{}', '{"manus_sdk":"3.1.1.post2"}'])
+def test_check_rejects_incompatible_alignment(pair, tmp_path, record):
+    (tmp_path / "right-neutral.json").write_text(record)
+    result = validate(*pair)
+    assert result.exit_code == 1
+    assert "right-neutral.json" in result.output
+    assert "calibrate" in result.output

@@ -506,7 +506,7 @@ To use existing SDKs instead, run `./ts_teleop setup --assets ~/wave-assets`. Ke
   right-manus.cal, right-neutral.json   (optional matching pair)
 ```
 
-The original evaluation used MANUS 3.1.1. To keep that binding on a fresh host, append `--legacy-manus` to setup and omit `manus-sdk/`. This requires Git LFS, a C++17 compiler and private TechShare MANUS repository access. For 3.1.1 or remote MANUS Core, calibrate in MANUS Core first and use `./ts_teleop calibrate-neutral` in place of `./ts_teleop calibrate`. Recapture neutral alignment when switching SDKs.
+Local and remote glove input require the official MANUS 3.2 SDK. Run `./ts_teleop setup` and recapture both gloves with `./ts_teleop calibrate`. For remote MANUS Core, calibrate in Core first and use `./ts_teleop calibrate-neutral`. Remove any `WAVE_CLI` override pointing at an obsolete environment.
 
 #### Thor camera setup
 

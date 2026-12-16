@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import json
 import math
@@ -11,41 +10,13 @@ import resource
 import signal
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 import zmq
 from dexim.core.messages import HandState, SkeletonJoint, pack_data_message
 
-
-def read_glove_calibration(glove):
-    """Read the pinned Linux SDK C API with the GIL released during SDK calls.
-
-    The Python package's calibration getters hold the GIL, which can deadlock
-    integrated SDK callbacks. CDLL releases it and reuses the loaded SDK library.
-    """
-    import manus_sdk
-
-    if getattr(manus_sdk, "__version__", None) != "3.1.1.post2":
-        raise RuntimeError("local teleop requires pinned manus-sdk-python 3.1.1.post2")
-
-    library = ctypes.CDLL(
-        str(Path(manus_sdk.__file__).parent / "libManusSDK_Integrated.so")
-    )
-    size = ctypes.c_uint32()
-    get_size = library.CoreSdk_GetGloveCalibrationSize
-    get_size.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
-    get_size.restype = ctypes.c_int
-    code = get_size(glove, ctypes.byref(size))
-    if code or not 0 < size.value <= 16 * 1024 * 1024:
-        raise RuntimeError(f"glove calibration size query failed: SDK {code}")
-    buffer = (ctypes.c_ubyte * size.value)()
-    get_data = library.CoreSdk_GetGloveCalibration
-    get_data.argtypes = [ctypes.POINTER(ctypes.c_ubyte), ctypes.c_uint32]
-    get_data.restype = ctypes.c_int
-    code = get_data(buffer, size.value)
-    if code:
-        raise RuntimeError(f"glove calibration read failed: SDK {code}")
-    return bytes(buffer)
+from dexim.sharpa.teleop.manus_sdk32 import SDK_FAMILY, require_alignment_sdk
 
 
 class _GloveStream:
@@ -80,11 +51,8 @@ class _GloveStream:
             "raw_callback_count": 0,
         }
 
-    def verify_calibration(self, calibration, sdk_family, remote_ip):
-        expected_sdk = self.baseline.get("manus_sdk", "3.1.1.post2")
-        if "node_info" in self.baseline and expected_sdk != sdk_family:
-            raise RuntimeError("MANUS SDK changed; recapture neutral alignment")
-        self.report["manus_sdk"] = sdk_family
+    def verify_calibration(self, calibration, remote_ip):
+        self.report["manus_sdk"] = SDK_FAMILY
         self.report["mode"] = "integrated" if remote_ip is None else "remote"
         if remote_ip is not None:
             self.report["manus_core_ip"] = remote_ip
@@ -157,22 +125,6 @@ class _GloveStream:
         return True
 
 
-def _legacy_frames(client, glove_ids, stamp, arrival):
-    """Read frames while checking that the SDK index still identifies the glove."""
-    frames = {}
-    for index in range(client.get_number_of_raw_skeletons()):
-        info = client.get_raw_skeleton_info(index)
-        glove, published = info.gloveId, info.publishTime.time
-        if glove not in glove_ids:
-            continue
-        nodes = client.get_raw_skeleton_data(index)
-        verified = client.get_raw_skeleton_info(index)
-        if (verified.gloveId, verified.publishTime.time) != (glove, published):
-            continue
-        frames[glove] = (stamp, arrival, nodes)
-    return frames
-
-
 def publish_live_manus(messages, enabled, stop, ready, baseline_path, output, topic):
     publish_manus_streams(
         messages, enabled, stop, ready, [(baseline_path, output, topic)]
@@ -196,7 +148,6 @@ def publish_manus_streams(messages, enabled, stop, ready, specifications):
     lock = threading.Lock()
     pending = {}
     callback_error = None
-    legacy_callback = None
     accept_after = 0.0
 
     def stage(glove, stamp, arrival, nodes):
@@ -204,93 +155,52 @@ def publish_manus_streams(messages, enabled, stop, ready, specifications):
             if arrival >= accept_after:
                 pending[glove] = (stamp, arrival, nodes)
 
-    def legacy_ready(_):
-        nonlocal legacy_callback
-        with lock:
-            legacy_callback = (time.time(), time.monotonic())
-
     def failed(exc):
         nonlocal callback_error
         with lock:
             callback_error = exc
 
     try:
-        import manus_sdk
-
-        sdk32 = all(hasattr(manus_sdk, name) for name in ("ManusSDK", "ffi", "lib"))
-        sdk_family = "3.2" if sdk32 else "3.1.1.post2"
-        if remote_ip is not None and not sdk32:
-            raise RuntimeError("remote MANUS Core requires the official MANUS 3.2 SDK")
-        if sdk32:
-            from functools import partial
-
-            from dexim.sharpa.teleop.manus_sdk32 import ManusSdk32
-
-            client = ManusSdk32()
-            client.start_streams(
-                {glove: partial(stage, glove) for glove in by_id},
-                failed,
-                remote_ip=remote_ip,
-            )
-            if remote_ip is None:
-                restore = [s for s in streams if s.calibration_path.is_file()]
-                if restore:
-                    # A successful connection can precede glove discovery.
-                    deadline = time.monotonic() + 10
-                    while True:
-                        with lock:
-                            if callback_error is not None:
-                                raise callback_error
-                            missing = [s.side for s in restore if s.id not in pending]
-                        if not missing:
-                            break
-                        if time.monotonic() >= deadline:
-                            raise TimeoutError(
-                                f"No MANUS skeleton for: {', '.join(missing)}"
-                            )
-                        if stop.wait(0.01):
-                            return
-                    for stream in restore:
-                        path = stream.calibration_path
-                        client.restore_calibration(stream.id, path.read_bytes())
-                        stream.report["restored_calibration"] = str(path)
-                    # Reject queued frames and callbacks already in flight.
-                    with lock:
-                        accept_after = time.monotonic()
-                        pending.clear()
-            node_info = client.node_info
-            calibration = client.calibration
-        else:
-            from manus_sdk import ManusClient, _core
-
-            client = ManusClient(mode="integrated")
-            client.initialize()
-            client.connect()
-            deadline = time.monotonic() + 15
-            while client.get_number_of_raw_skeletons() == 0:
-                if stop.is_set():
-                    return
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("glove did not produce a raw skeleton")
-                time.sleep(0.01)
-            calibration = read_glove_calibration
-
-            def node_info(glove):
-                return [
-                    (
-                        node.nodeId,
-                        node.parentId,
-                        str(node.chainType),
-                        str(node.fingerJointType),
-                        str(node.side),
-                    )
-                    for node in _core.get_raw_skeleton_node_info(glove)
-                ]
+        from dexim.sharpa.teleop.manus_sdk32 import ManusSdk32
 
         for stream in streams:
-            stream.verify_calibration(calibration(stream.id), sdk_family, remote_ip)
-        if not sdk32:
-            client.on_raw_skeleton_stream(legacy_ready)
+            if "neutral_alignment" not in stream.baseline:
+                require_alignment_sdk(stream.baseline)
+        client = ManusSdk32()
+        client.start_streams(
+            {glove: partial(stage, glove) for glove in by_id},
+            failed,
+            remote_ip=remote_ip,
+        )
+        if remote_ip is None:
+            restore = [s for s in streams if s.calibration_path.is_file()]
+            if restore:
+                # A successful connection can precede glove discovery.
+                deadline = time.monotonic() + 10
+                while True:
+                    with lock:
+                        if callback_error is not None:
+                            raise callback_error
+                        missing = [s.side for s in restore if s.id not in pending]
+                    if not missing:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"No MANUS skeleton for: {', '.join(missing)}"
+                        )
+                    if stop.wait(0.01):
+                        return
+                for stream in restore:
+                    path = stream.calibration_path
+                    client.restore_calibration(stream.id, path.read_bytes())
+                    stream.report["restored_calibration"] = str(path)
+                # Reject queued frames and callbacks already in flight.
+                with lock:
+                    accept_after = time.monotonic()
+                    pending.clear()
+
+        for stream in streams:
+            stream.verify_calibration(client.calibration(stream.id), remote_ip)
 
         streaming = {}
         deadline = time.monotonic() + 20
@@ -299,16 +209,10 @@ def publish_manus_streams(messages, enabled, stop, ready, specifications):
                 if callback_error is not None:
                     raise callback_error
                 frames, pending = pending, {}
-                callback, legacy_callback = legacy_callback, None
-            if callback is not None:
-                frames = _legacy_frames(client, by_id, *callback)
-                with lock:
-                    if legacy_callback is not None:
-                        frames = {}
             for glove, frame in frames.items():
                 if by_id[glove].handle_frame(
                     frame,
-                    node_info,
+                    client.node_info,
                     publisher,
                     enabled.is_set(),
                     shared=len(streams) > 1,

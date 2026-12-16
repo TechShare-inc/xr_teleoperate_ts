@@ -30,7 +30,7 @@ if [[ ! -d "$assets/sharpa-manus-sdk" ]]; then
     mv -T "$work/sharpa-manus-sdk-$revision" "$assets/sharpa-manus-sdk"
 fi
 
-if [[ "${2:-}" != --legacy-manus && ! -d "$assets/manus-sdk" ]]; then
+if [[ ! -d "$assets/manus-sdk" ]]; then
     download manus.tar.gz \
         https://static.manus-meta.com/resources/manus_core_3/sdk/MANUS_Core_3.2.1_SDK_Linux.tar.gz \
         c2bafd19824ecb458d34e2f559fbd51dd1c7118288c75c24ec5163d6b4135f46
